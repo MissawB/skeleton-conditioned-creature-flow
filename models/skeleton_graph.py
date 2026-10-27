@@ -9,6 +9,7 @@ import torch.nn.functional as F
 
 REL_SELF, REL_PARENT, REL_CHILD, REL_SIBLING, REL_OTHER = 0, 1, 2, 3, 4
 MAX_TREE_DIST = 5
+MAX_SQUARINGS = 8
 
 def _ancestors(parents: torch.Tensor, joint_mask: torch.Tensor) -> torch.Tensor:
     """(B, J, J) float, [b, i, a] = 1 if a is i itself or one of its ancestors: transitive closure of
@@ -19,7 +20,9 @@ def _ancestors(parents: torch.Tensor, joint_mask: torch.Tensor) -> torch.Tensor:
     step = step * (parents >= 0)[..., None] + torch.eye(J, device=parents.device) * (parents < 0)[..., None]
     step = step * joint_mask[:, :, None] * joint_mask[:, None, :]
     anc = step
-    for _ in range(max(1, (J - 1).bit_length())):
+    # A fixed count (2^8 >= 255 joints, the most the encoder takes): squaring is idempotent once the closure is
+    # reached, and a count that does not depend on J lets the ONNX export keep the number of joints dynamic
+    for _ in range(MAX_SQUARINGS):
         anc = (anc @ anc).clamp_max(1.0)
     return anc
 

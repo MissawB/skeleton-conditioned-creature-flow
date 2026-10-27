@@ -125,3 +125,13 @@ def test_random_params_never_rotate_the_root():
     cfg = AugmentConfig(pose_prob=1.0, pose_joint_frac=1.0)
     for seed in range(10):
         assert np.allclose(random_params(parents, np.random.default_rng(seed), cfg).rotations[0], np.eye(3))
+
+
+def test_resample_survives_kept_points_with_zero_area():
+    # A subtree shrunk to nothing keeps its points but leaves them no surface: draw them uniformly, not NaN
+    from data.axl.augment import resample
+    points = np.arange(30, dtype=np.float32).reshape(10, 3)
+    area = np.array([0.0] * 5 + [1.0] * 5)
+    keep = np.array([True] * 5 + [False] * 5)
+    out = resample(points, area, keep, 50, np.random.default_rng(0))
+    assert out.shape == (50, 3) and set(map(tuple, out.tolist())) <= set(map(tuple, points[:5].tolist()))

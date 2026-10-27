@@ -4,7 +4,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 
-def prism_model(joints, parents, uuid, radius=0.03):
+def prism_model(joints, parents, uuid, radius=0.03, joint_names=None):
     vertices, faces, rows, cols = [], [], [], []
     for c, p in enumerate(parents):
         if p < 0:
@@ -27,7 +27,7 @@ def prism_model(joints, parents, uuid, radius=0.03):
     return {
         "uuid": uuid, "root_index": int(np.where(np.asarray(parents) == -1)[0][0]),
         "joints": np.asarray(joints, float).tolist(), "bones": bones,
-        "joint_names": [f"j{i}" for i in range(len(joints))],
+        "joint_names": list(joint_names) if joint_names is not None else [f"j{i}" for i in range(len(joints))],
         "vertices": np.asarray(vertices).tolist(), "faces": faces,
         "row": rows, "col": cols, "value": [1.0] * len(rows),
         "n_rows": len(vertices), "n_cols": len(joints),

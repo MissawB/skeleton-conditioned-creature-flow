@@ -104,3 +104,23 @@ Chaque choix est consigné, avec la mesure qui l'a justifié, dans le ledger d'e
 - **Couture au cou.**
 - **Données hétérogènes** : yeux et dents internes, cheveux, casques et chapeaux sur les humanoïdes. Ils seront présents dans les têtes ; il faut les surveiller sur la planche.
 - **Orientation** : 6 % d'échecs nets dans le cache (étape 1), qui donneront des têtes mal orientées.
+
+## Avenant du 2026-10-27 : code propre aux têtes (choix de l'utilisateur après le second essai)
+
+**Constat.** Le second essai, mené sur les têtes denses, échoue : il donne 0.028, alors que le seuil est 0.018. Un diagnostic de surapprentissage sur 100 têtes d'entraînement le confirme : le modèle sait reproduire des têtes individuelles. Il obtient 0.012 sur sa propre tête, contre 0.028 avec la tête d'une autre créature.
+
+L'échec vient donc du conditionnement. Pour une créature inconnue, ni le squelette local ni le $z$ du corps ne disent à quoi ressemble son visage.
+
+**Décision.** Le modèle de tête apprend son propre code $z_{tête}$. C'est le même mécanisme que pour le corps :
+- un encodeur de forme est entraîné avec le modèle sur les recadrages de tête ;
+- il est déterministe ($z$ = mu) ;
+- son abandon est fixé à 0.3.
+
+Le code n'est plus celui du corps. Cela remplace « z de `axl_v4` figé » (§7, régime de $z$).
+
+- **Créature du catalogue** : son $z_{tête}$ vient de sa vraie tête dense.
+- **Chimère (étape 3)** : on mélange les $z_{tête}$ des parents avec les mêmes poids que les $z$ du corps.
+- **Évaluation** : elle se fait sur le jeu de test, avec $z_{tête}$ encodé depuis la vraie tête. C'est le pendant du mode « squelette + z » d'`axl_v4`.
+- **Critères inchangés** : le seuil de 0.018 **et** une planche structurée.
+
+`axl_v4` n'est toujours pas réentraîné.

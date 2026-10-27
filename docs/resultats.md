@@ -254,6 +254,46 @@ z porte maintenant de l'information : avec le code d'une créature réelle, la g
 
 Revers : la sensibilité au squelette, z fixé, tombe de 0.68 à 0.19. Une partie de la forme passe désormais par z plutôt que par le squelette. Pour les chimères, où l'on mélangera à la fois les squelettes et les codes, c'est à surveiller : un z trop dominant ferait suivre le code plutôt que le squelette mélangé. Visuellement, la surface reste floue et les têtes restent illisibles ; ce sera le rôle de la passe visage.
 
+### Passe visage : premier essai (head_trial)
+
+Un second modèle (6 M de paramètres) apprend les têtes recadrées dans un rayon de 0.25 autour de l'articulation de tête nommée, ramenées à l'échelle unité. Il est conditionné par le squelette voisin et par le code z de la créature (encodeur de `axl_v4`, figé). 32 940 créatures ont une tête utilisable. Entraînement de 3 époques, 48 min. Évaluation sur 200 créatures de test, en écart médian des points générés aux vrais points dans la tête (unités de la créature) :
+
+| | Écart dans la tête |
+|---|---|
+| `axl_v4` (corps entier) | 0.030 |
+| Passe visage, avec z | 0.032 |
+| Passe visage, squelette seul | 0.036 |
+| Repère : la vraie tête d'une autre créature | 0.035 |
+| Repère : une boule uniforme | 0.047 |
+
+Planche : [`axl/plate_head_trial.png`](axl/plate_head_trial.png). Toutes les têtes générées se ressemblent : une boule parcourue de filaments. Le seuil fixé (0.018) n'est pas atteint. Sensibilité au squelette local, z fixé : 0.12 ; 0,38 s par tête sur la RTX 4060.
+
+### Passe visage : second essai sur têtes denses (head_trial2)
+
+Le cache principal n'a qu'environ 200 à 300 points sur une tête humanoïde. Un cache dense des têtes a donc été construit : 8192 points de surface tirés des maillages dans le rayon de la tête, avec leurs poids de peau, pour 33 663 créatures (3,7 Go, environ 20 min). Les vraies têtes y sont détaillées : visages, lunettes, cheveux. Le même modèle, réentraîné 3 époques (50 min) sur ces têtes, et évalué face aux têtes denses :
+
+| | Écart dans la tête |
+|---|---|
+| `axl_v4` (corps entier) | 0.028 |
+| Passe visage, avec z | 0.028 |
+| Passe visage, squelette seul | 0.030 |
+| Repère : la vraie tête d'une autre créature | 0.040 |
+| Repère : une boule uniforme | 0.047 |
+
+Planche : [`axl/plate_head_trial2.png`](axl/plate_head_trial2.png). Toutes les lignes partent du même bruit, et les têtes générées y sont presque identiques d'une créature à l'autre : le modèle a appris une tête moyenne et se sert à peine de son conditionnement (sensibilité au squelette local 0.12). Des données plus denses ne suffisent donc pas ; c'est le conditionnement du modèle de tête qui est en cause.
+
+### Génération dans le navigateur
+
+Le réseau de vitesse de `axl_v4` exporté en ONNX (43,7 Mo) tourne dans ONNX Runtime Web 1.20.1 sur WebGPU. La boucle d'Euler (10 pas) est en JavaScript. Sur 2048 points, l'écart maximal avec PyTorch est de 2·10⁻⁵. Chrome sous Windows ignore le choix du GPU (`powerPreference`) et a pris le GPU intégré AMD (RDNA 2), pas la RTX 4060 :
+
+| Points | Secondes par créature |
+|---|---|
+| 2048 | 9,4 |
+| 4096 | 30,9 |
+| 8192 | 44,3 |
+
+Le budget de 1 à 2 s n'est atteint à aucune taille sur ce GPU intégré. Banc : [`bench/webgpu/`](../bench/webgpu/), modèle à régénérer avec `scripts/export_onnx.py`.
+
 ---
 
 ## ⚠️ Limites
@@ -266,3 +306,39 @@ Revers : la sensibilité au squelette, z fixé, tombe de 0.68 à 0.19. Une parti
 - **Une seule seed par variante intermédiaire** dans l'ablation. Le modèle final varie de 90 à 95 % selon la seed (3 runs), et l'évaluation sur 40 squelettes a elle-même une incertitude d'environ ±8 points.
 - **Coût du couplage OT** : l'appariement exact coûte environ 2 s par tirage et par forme ; il est précalculé une fois pour 8 tirages par forme (environ 30 min sur 12 cœurs pour 500 formes). Doubler le jeu de données doublerait ce coût ; 2 tirages par forme donnent toutefois le même résultat que 8.
 
+
+## Passe visage : troisième essai, code propre aux têtes (head_trial3)
+
+**Diagnostic préalable.** On a fait apprendre par cœur au modèle 100 têtes d'entraînement (3 000 pas, sans augmentation). L'écart entre une tête générée et sa vraie tête tombe à 0.0117, contre 0.0282 avec la tête d'une autre créature. Le modèle sait donc reproduire des têtes individuelles. L'échec de l'essai 2 venait du conditionnement : le code z du corps décrit trop mal le visage.
+
+**Essai 3.**
+- Le modèle de tête apprend son propre code $z_{tête}$ à partir des recadrages (`head_code: true`).
+- Entraînement : 3 époques sur 33 662 têtes denses, 50 min. La perte passe de 0.155 à 0.080 (0.087 pour l'essai 2).
+- Évaluation : 200 créatures de test, avec $z_{tête}$ encodé depuis la vraie tête dense.
+
+| Écart médian dans la tête | Essai 2 (z du corps) | Essai 3 (z de tête) |
+|---|---|---|
+| `axl_v4` | 0.0279 | 0.0279 |
+| passe visage avec z | 0.0276 | **0.0235** |
+| passe visage, squelette seul | 0.0302 | 0.0308 |
+| sensibilité au squelette local | 0.12 | 0.06 |
+| temps par tête (2048 points) | 362 ms | 373 ms |
+
+Seuil : 0.018. **NO-GO.**
+
+**Planche** (`docs/axl/plate_head_trial3.png`) :
+- les têtes générées se différencient davantage : têtes larges et plates pour les chapeaux et les têtes d'oiseau, têtes rondes pour les humanoïdes ;
+- la surface reste diffuse, avec des points éparpillés autour d'une forme moyenne ;
+- les détails (visage, lunettes, cornes) manquent.
+
+Le z de tête domine maintenant presque entièrement le squelette local (sensibilité 0.06).
+
+**Pas d'Euler (même checkpoint, tête seule ; le corps garde 10 pas).**
+
+| Pas | avec z | squelette seul | temps par tête |
+|---|---|---|---|
+| 10 | 0.0235 | 0.0308 | 373 ms |
+| 30 | 0.0233 | 0.0315 | 1076 ms |
+| 50 | 0.0232 | 0.0316 | 1825 ms |
+
+Passer de 10 à 50 pas ne gagne que 0.0003. La planche à 50 pas est identique à celle à 10 pas. Le flou autour de la surface est donc appris par le modèle et ne vient pas de l'intégration. On reste à 10 pas.

@@ -1,0 +1,37 @@
+# Head model of the face pass (stage 2b): heads cropped around the named head joint, in a local unit frame
+data:
+  cache_dir: "data/cache/axl"
+  head_points: 2048
+  body_points: 2048          # whole-creature cloud fed to the frozen body encoder for z
+  dense_dir: "data/cache/axl_heads"   # 8192 mesh points per head (build_head_cache.py); the body cache has ~200-300
+  animal_ratio: 0.7
+  num_workers: 6
+
+body_checkpoint: "checkpoints/axl_v4/model_epoch_010.pt"   # z of the trial models (head_code false); evaluation compares against it
+
+model:
+  hidden_dim: 192
+  num_layers: 6
+  num_heads: 6
+  z_dim: 64
+  head_code: true            # the head model learns its own code from the head crops: the body code says too little about a face (trial 2)
+  data_scale: 2.5            # measured on dense heads: augmented crops have std 0.403 (500 items), so std * 2.5 ~ 1 like the noise
+
+training:
+  batch_size: 16
+  learning_rate: 0.0002
+  lr_schedule: "cosine"
+  warmup_steps: 1000
+  min_lr_ratio: 0.1
+  weight_decay: 0.00001
+  num_epochs: 8
+  mixed_precision: "bf16"
+  ema_decay: 0.995
+  z_drop_prob: 0.3
+  ot_iters: 20
+  save_every: 1
+  checkpoint_dir: "checkpoints/head_v3"
+  device: "cuda"
+
+sampling:
+  num_steps: 10
