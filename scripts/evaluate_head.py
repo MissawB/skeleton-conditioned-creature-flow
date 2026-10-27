@@ -48,6 +48,15 @@ def body_cloud(fm, c, z, seed):
     g = torch.Generator(device=fm.model.data_scale.device).manual_seed(seed)
     return fm.sample(*args, z=z, num_points=DENSE, generator=g)[1][0].float().cpu()
 
+def uses_head_code(checkpoint: dict, body_checkpoint: str) -> bool:
+    """
+    Whether a head checkpoint learned its own code: the trial models (head_code false) carry the frozen axl_v4 encoder
+    unchanged, under the same keys, so the config alone cannot tell them apart.
+    """
+    body = torch.load(body_checkpoint, map_location="cpu", weights_only=True)["ema_state"]
+    keys = [k for k in body if k.startswith("shape_encoder.")]
+    return not all(torch.equal(checkpoint["ema_state"][k], body[k]) for k in keys)
+
 def head_code(head_fm, local):
     """Code of a real head given in the local unit frame, from at most 2048 of its points."""
     step = max(1, len(local) // 2048)
@@ -113,8 +122,11 @@ def main():
     torch.manual_seed(0)
     np.random.seed(0)
     body_fm = load_flow(body_cfg, cfg["body_checkpoint"], device)
+    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+    cfg["model"]["head_code"] = uses_head_code(checkpoint, cfg["body_checkpoint"])
+    print(f"Modèle de tête {'à code propre' if cfg['model']['head_code'] else 'lisant le code du corps'}", flush=True)
     head_fm = build_head_flow(cfg)
-    head_fm.model.load_state_dict(torch.load(args.checkpoint, map_location="cpu", weights_only=True)["ema_state"])
+    head_fm.model.load_state_dict(checkpoint["ema_state"])
     head_fm.model.to(device).eval()
     head_points = cfg["data"]["head_points"]
 
