@@ -14,7 +14,7 @@ model:
   num_layers: 6
   num_heads: 6
   z_dim: 64
-  data_scale: 2.4            # measured: augmented head crops have std 0.410 (500 items), so std * 2.4 ~ 1 like the noise
+  data_scale: 2.5            # measured on dense heads: augmented crops have std 0.403 (500 items), so std * 2.5 ~ 1 like the noise
 
 training:
   batch_size: 16
