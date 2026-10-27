@@ -306,3 +306,29 @@ Le budget de 1 à 2 s n'est atteint à aucune taille sur ce GPU intégré. Banc 
 - **Une seule seed par variante intermédiaire** dans l'ablation. Le modèle final varie de 90 à 95 % selon la seed (3 runs), et l'évaluation sur 40 squelettes a elle-même une incertitude d'environ ±8 points.
 - **Coût du couplage OT** : l'appariement exact coûte environ 2 s par tirage et par forme ; il est précalculé une fois pour 8 tirages par forme (environ 30 min sur 12 cœurs pour 500 formes). Doubler le jeu de données doublerait ce coût ; 2 tirages par forme donnent toutefois le même résultat que 8.
 
+
+## Passe visage : troisième essai, code propre aux têtes (head_trial3)
+
+**Diagnostic préalable.** On a fait apprendre par cœur au modèle 100 têtes d'entraînement (3 000 pas, sans augmentation). L'écart entre une tête générée et sa vraie tête tombe à 0.0117, contre 0.0282 avec la tête d'une autre créature. Le modèle sait donc reproduire des têtes individuelles. L'échec de l'essai 2 venait du conditionnement : le code z du corps décrit trop mal le visage.
+
+**Essai 3.**
+- Le modèle de tête apprend son propre code $z_{tête}$ à partir des recadrages (`head_code: true`).
+- Entraînement : 3 époques sur 33 662 têtes denses, 50 min. La perte passe de 0.155 à 0.080 (0.087 pour l'essai 2).
+- Évaluation : 200 créatures de test, avec $z_{tête}$ encodé depuis la vraie tête dense.
+
+| Écart médian dans la tête | Essai 2 (z du corps) | Essai 3 (z de tête) |
+|---|---|---|
+| `axl_v4` | 0.0279 | 0.0279 |
+| passe visage avec z | 0.0276 | **0.0235** |
+| passe visage, squelette seul | 0.0302 | 0.0308 |
+| sensibilité au squelette local | 0.12 | 0.06 |
+| temps par tête (2048 points) | 362 ms | 373 ms |
+
+Seuil : 0.018. **NO-GO.**
+
+**Planche** (`docs/axl/plate_head_trial3.png`) :
+- les têtes générées se différencient davantage : têtes larges et plates pour les chapeaux et les têtes d'oiseau, têtes rondes pour les humanoïdes ;
+- la surface reste diffuse, avec des points éparpillés autour d'une forme moyenne ;
+- les détails (visage, lunettes, cornes) manquent.
+
+Le z de tête domine maintenant presque entièrement le squelette local (sensibilité 0.06).
