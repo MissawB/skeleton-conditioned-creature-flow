@@ -98,6 +98,7 @@ class AXLDataset(Dataset):
         # Memory maps are reopened in each DataLoader worker instead of being pickled with the dataset
         state = self.__dict__.copy()
         state["_arrays"] = {}
+        state.pop("_names", None)
         return state
 
     def joint_names(self, i: int) -> list:
@@ -112,7 +113,20 @@ class AXLDataset(Dataset):
             self._arrays[s] = {key: _npz_memmap(self.shards[s], key) for key in ("points", "skin_idx", "skin_w")}
         return self._arrays[s]
 
-    def __getitem__(self, i: int) -> dict:
+    def shard_names(self, s: int) -> list:
+        """Joint names of every creature stored in shard s (in shard order), read once."""
+        if not hasattr(self, "_names"):
+            self._names = {}
+        if s not in self._names:
+            with np.load(self.shards[s]) as shard:
+                self._names[s] = json.loads(str(shard["names"]))
+        return self._names[s]
+
+    def deformed(self, i: int, rng: np.random.Generator, augment: Optional[bool] = None) -> dict:
+        """
+        Dense cloud of creature i before resampling: augmented (skinned) unless augment (default self.augment) is off, with the
+        surface each point now stands for (area) and the points of removed parts masked out (keep).
+        """
         s, k = self._index[i]
         meta, arrays = self._meta[s], self._shard_arrays(s)
         p0, p1 = meta["point_offsets"][k], meta["point_offsets"][k + 1]
@@ -121,20 +135,25 @@ class AXLDataset(Dataset):
         joints = meta["joints"][j0:j1].astype(np.float32)
         parents = meta["parents"][j0:j1].astype(np.int64)
         presence = np.ones(len(joints), np.float32)
-        rng = np.random.default_rng(np.random.randint(2 ** 31))
+        area, keep = np.ones(len(points)), np.ones(len(points), bool)
 
-        if self.augment:
+        if self.augment if augment is None else augment:
             skin_idx = np.asarray(arrays["skin_idx"][p0:p1])
             skin_w = np.asarray(arrays["skin_w"][p0:p1], dtype=np.float32)
             skin_w /= np.maximum(skin_w.sum(1, keepdims=True), 1e-6)
             params = random_params(parents, rng, self.augment_cfg)
-            keep = keep_mask(points, skin_idx, skin_w, joints, parents, params.presence)
-            if keep.any():
+            kept = keep_mask(points, skin_idx, skin_w, joints, parents, params.presence)
+            if kept.any():
                 points, joints, area = deform(points, skin_idx, skin_w, joints, parents, params)
-                points = resample(points, area, keep, self.num_points, rng)
-                presence = params.presence.astype(np.float32)
-            else:
-                points = resample(points, np.ones(len(points)), np.ones(len(points), bool), self.num_points, rng)
+                keep, presence = kept, params.presence.astype(np.float32)
+        return {"points": points, "area": area, "keep": keep, "joints": joints, "parents": parents, "presence": presence}
+
+    def __getitem__(self, i: int) -> dict:
+        rng = np.random.default_rng(np.random.randint(2 ** 31))
+        raw = self.deformed(i, rng)
+        points, joints, parents, presence = raw["points"], raw["joints"], raw["parents"], raw["presence"]
+        if self.augment:
+            points = resample(points, raw["area"], raw["keep"], self.num_points, rng)
         else:
             points = points[rng.choice(len(points), self.num_points, replace=self.num_points > len(points))]
 
