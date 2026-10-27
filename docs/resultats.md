@@ -268,6 +268,20 @@ Un second modèle (6 M de paramètres) apprend les têtes recadrées dans un ray
 
 Planche : [`axl/plate_head_trial.png`](axl/plate_head_trial.png). Toutes les têtes générées se ressemblent : une boule parcourue de filaments. Le seuil fixé (0.018) n'est pas atteint. Sensibilité au squelette local, z fixé : 0.12 ; 0,38 s par tête sur la RTX 4060.
 
+### Passe visage : second essai sur têtes denses (head_trial2)
+
+Le cache principal n'a qu'environ 200 à 300 points sur une tête humanoïde. Un cache dense des têtes a donc été construit : 8192 points de surface tirés des maillages dans le rayon de la tête, avec leurs poids de peau, pour 33 663 créatures (3,7 Go, environ 20 min). Les vraies têtes y sont détaillées : visages, lunettes, cheveux. Le même modèle, réentraîné 3 époques (50 min) sur ces têtes, et évalué face aux têtes denses :
+
+| | Écart dans la tête |
+|---|---|
+| `axl_v4` (corps entier) | 0.028 |
+| Passe visage, avec z | 0.028 |
+| Passe visage, squelette seul | 0.030 |
+| Repère : la vraie tête d'une autre créature | 0.040 |
+| Repère : une boule uniforme | 0.047 |
+
+Planche : [`axl/plate_head_trial2.png`](axl/plate_head_trial2.png). Toutes les lignes partent du même bruit, et les têtes générées y sont presque identiques d'une créature à l'autre : le modèle a appris une tête moyenne et se sert à peine de son conditionnement (sensibilité au squelette local 0.12). Des données plus denses ne suffisent donc pas ; c'est le conditionnement du modèle de tête qui est en cause.
+
 ### Génération dans le navigateur
 
 Le réseau de vitesse de `axl_v4` exporté en ONNX (43,7 Mo) tourne dans ONNX Runtime Web 1.20.1 sur WebGPU. La boucle d'Euler (10 pas) est en JavaScript. Sur 2048 points, l'écart maximal avec PyTorch est de 2·10⁻⁵. Chrome sous Windows ignore le choix du GPU (`powerPreference`) et a pris le GPU intégré AMD (RDNA 2), pas la RTX 4060 :
