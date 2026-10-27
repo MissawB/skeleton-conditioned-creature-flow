@@ -39,6 +39,13 @@ class CreatureFlowMatching:
         """Shape code (mu) of clouds in data units."""
         return self.model.shape_encoder(points * self.model.data_scale)[0]
 
+    def _shape_code(self, batch: dict, x_1: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """(z, kl) for the clouds being learned (x_1, already in data units)."""
+        mu, logvar = self.model.shape_encoder(x_1)
+        if not self.stochastic_z:
+            return mu, torch.zeros((), device=x_1.device)
+        return reparameterize(mu, logvar), kl_divergence(mu.float(), logvar.float())
+
     def loss_from_batch(self, batch: dict) -> torch.Tensor:
         device = self.model.data_scale.device
         points, joints, parents, presence, joint_mask = (batch[k].to(device) for k in BATCH_TENSORS)
@@ -46,8 +53,7 @@ class CreatureFlowMatching:
         x_1, joints = points * s, joints * s
         B = x_1.shape[0]
 
-        mu, logvar = self.model.shape_encoder(x_1)
-        z = reparameterize(mu, logvar) if self.stochastic_z else mu
+        z, kl = self._shape_code(batch, x_1)
         # Without z the model must still grow a creature from the skeleton alone
         z = z * (torch.rand(B, 1, device=device) >= self.z_drop_prob)
 
@@ -61,7 +67,6 @@ class CreatureFlowMatching:
 
         pred = self.model.dit(x_t, t, joints, parents, presence, joint_mask, z=z, cond_mask=cond_mask)
         fm = torch.mean((pred.float() - (x_1 - x_0).float()) ** 2)
-        kl = kl_divergence(mu.float(), logvar.float()) if self.stochastic_z else torch.zeros((), device=device)
         self.last_stats = {"fm": fm.item(), "kl": kl.item()}
         return fm + self.kl_weight * kl
 
