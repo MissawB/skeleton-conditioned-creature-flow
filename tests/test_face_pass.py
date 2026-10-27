@@ -1,0 +1,72 @@
+import torch
+from data.axl.head import HEAD_RADIUS
+from models.creature_dit import CreatureDiT
+from models.head_flow import HeadFlowMatching
+from models.shape_encoder import ShapeEncoder
+from pipeline.face_pass import blend_head, generate_head, head_gap
+
+CENTER = torch.tensor([0.2, 0.5, -0.1])
+
+
+def _ball(n, radius, seed):
+    g = torch.Generator().manual_seed(seed)
+    d = torch.randn(n, 3, generator=g)
+    return CENTER + d / d.norm(dim=1, keepdim=True) * radius * torch.rand(n, 1, generator=g) ** (1 / 3)
+
+
+def test_blend_removes_body_inside_and_head_outside():
+    body, head = _ball(20000, 3 * HEAD_RADIUS, 0), _ball(5000, 1.3 * HEAD_RADIUS, 1)
+    out = blend_head(body, head, CENTER, generator=torch.Generator().manual_seed(0))
+    d_body, d_head = (body - CENTER).norm(dim=1), (head - CENTER).norm(dim=1)
+    d_out = (out - CENTER).norm(dim=1)
+    # Inside the inner radius only head points remain; beyond the radius every body point and no head point
+    inner_out = out[d_out < 0.6 * HEAD_RADIUS]
+    assert len(inner_out) == (d_head < 0.6 * HEAD_RADIUS).sum()
+    far_body = body[d_body >= HEAD_RADIUS]
+    assert (d_out >= HEAD_RADIUS).sum() == len(far_body)
+
+
+def test_blend_fades_across_the_neck():
+    body = _ball(200000, HEAD_RADIUS, 2)
+    out = blend_head(body, torch.zeros(0, 3), CENTER, generator=torch.Generator().manual_seed(0))
+    d, out_d = (body - CENTER).norm(dim=1) / HEAD_RADIUS, (out - CENTER).norm(dim=1) / HEAD_RADIUS
+    edges = torch.linspace(0.6, 1.0, 5)
+    shares = [(((out_d >= lo) & (out_d < hi)).sum() / ((d >= lo) & (d < hi)).sum()).item() for lo, hi in zip(edges[:-1], edges[1:])]
+    assert all(a < b for a, b in zip(shares, shares[1:])) and shares[0] < 0.2 and shares[-1] > 0.8
+
+
+def test_blend_with_no_body_points_near_the_head():
+    body = CENTER + torch.tensor([[1.0, 0, 0], [0, -1.0, 0]])
+    head = _ball(1000, HEAD_RADIUS, 4)
+    out = blend_head(body, head, CENTER, generator=torch.Generator().manual_seed(0))
+    assert len(out) >= 2 + ((head - CENTER).norm(dim=1) < 0.6 * HEAD_RADIUS).sum()
+    assert torch.isfinite(out).all()
+
+
+def _flow():
+    torch.manual_seed(0)
+    dit = CreatureDiT(hidden_dim=32, num_layers=1, num_heads=4, z_dim=8, data_scale=2.0)
+    return HeadFlowMatching(dit, ShapeEncoder(z_dim=8, hidden_dim=32, num_points=128), body_scale=3.5)
+
+
+def _skeleton():
+    joints = torch.tensor([[0.0, 0, 0], [0, 0.3, 0], [0.2, 0.5, -0.1], [0.3, 0.55, -0.1]])
+    return joints, torch.tensor([-1, 0, 1, 2]), torch.ones(4)
+
+
+def test_generate_head_is_none_without_named_head():
+    joints, parents, presence = _skeleton()
+    assert generate_head(_flow(), joints, parents, presence, ["a", "b", "c", "d"], torch.zeros(1, 8), num_points=64) is None
+
+
+def test_generate_head_lands_on_the_head_joint():
+    joints, parents, presence = _skeleton()
+    head = generate_head(_flow(), joints, parents, presence, ["root", "spine", "head", "jaw"], torch.zeros(1, 8),
+                         num_points=256, generator=torch.Generator().manual_seed(0))
+    assert head.shape == (256, 3)
+    assert (head.mean(0) - joints[2]).norm() < HEAD_RADIUS
+
+
+def test_head_gap_is_zero_on_the_real_head():
+    real = _ball(4000, 2 * HEAD_RADIUS, 5)
+    assert head_gap(real, real, CENTER) == 0.0
