@@ -4,8 +4,8 @@ from typing import Optional
 import numpy as np
 import torch
 from torch.utils.data import Dataset
-from data.axl.augment import resample
-from data.axl.dataset import GROUP_IDS, AXLDataset, collate_skeletons
+from data.axl.augment import deform, keep_mask, resample
+from data.axl.dataset import GROUP_IDS, AXLDataset, _npz_memmap, collate_skeletons
 from data.axl.normalize import HEAD_WORDS
 
 HEAD_RADIUS = 0.25        # creatures fit the unit sphere; the stage 2a plate shows heads within this radius
@@ -45,12 +45,24 @@ class HeadDataset(Dataset):
     """Creatures of the AXL cache that have a named head joint, cropped around it after the skeleton augmentation."""
 
     def __init__(self, cache_dir: str, split: str, head_points: int = 2048, body_points: int = 2048, augment: bool = True,
-                 radius: float = HEAD_RADIUS, max_shards: Optional[int] = None, min_head_points: int = MIN_HEAD_POINTS):
+                 radius: float = HEAD_RADIUS, max_shards: Optional[int] = None, min_head_points: int = MIN_HEAD_POINTS,
+                 dense_dir: Optional[str] = None):
         super().__init__()
         self.body = AXLDataset(cache_dir, split, num_points=body_points, augment=augment, max_shards=max_shards)
         self.head_points, self.body_points, self.radius, self.augment = head_points, body_points, radius, augment
         heads, counts = self._head_index(Path(cache_dir) / f"{split}_heads.npz", save=max_shards is None)
-        keep = (heads >= 0) & (counts >= min_head_points)
+        self._dense_shards, self._dense_index, self._dense_arrays = [], {}, {}
+        if dense_dir is not None:
+            # Dense heads (build_heads.py) replace the few points the main cache has on a head
+            self._dense_shards = sorted(p for p in (Path(dense_dir) / split).glob("rg*.npz") if not p.name.endswith(".tmp.npz"))
+            for d, path in enumerate(self._dense_shards):
+                with np.load(path) as shard:
+                    offsets = shard["point_offsets"]
+                    for k, u in enumerate(shard["uuids"].tolist()):
+                        self._dense_index[u] = (d, int(offsets[k]), int(offsets[k + 1]))
+            keep = (heads >= 0) & np.array([u in self._dense_index for u in self.body.uuids.tolist()], bool)
+        else:
+            keep = (heads >= 0) & (counts >= min_head_points)
         self._kept = np.where(keep)[0]
         self._heads = heads
         self.excluded_heads = int((~keep).sum())
@@ -79,11 +91,39 @@ class HeadDataset(Dataset):
     def __len__(self) -> int:
         return len(self._kept)
 
+    def __getstate__(self):
+        # Memory maps of the dense heads are reopened in each DataLoader worker, like the body shards
+        state = self.__dict__.copy()
+        state["_dense_arrays"] = {}
+        return state
+
+    def _dense(self, i: int, raw: dict):
+        """(points, area, keep) of the dense head of creature i, deformed like the body in raw; None without one."""
+        entry = self._dense_index.get(str(self.body.uuids[i]))
+        if entry is None:
+            return None
+        d, p0, p1 = entry
+        if d not in self._dense_arrays:
+            self._dense_arrays[d] = {key: _npz_memmap(self._dense_shards[d], key) for key in ("points", "skin_idx", "skin_w")}
+        arrays = self._dense_arrays[d]
+        points = np.asarray(arrays["points"][p0:p1], dtype=np.float32)
+        area, keep = np.ones(len(points)), np.ones(len(points), bool)
+        params = raw["params"]
+        if params is not None:
+            skin_idx = np.asarray(arrays["skin_idx"][p0:p1])
+            skin_w = np.asarray(arrays["skin_w"][p0:p1], dtype=np.float32)
+            skin_w /= np.maximum(skin_w.sum(1, keepdims=True), 1e-6)
+            keep = keep_mask(points, skin_idx, skin_w, raw["rest_joints"], raw["parents"], params.presence)
+            points, _, area = deform(points, skin_idx, skin_w, raw["rest_joints"], raw["parents"], params)
+        return points, area, keep
+
     def __getitem__(self, n: int) -> dict:
         i = self._kept[n]
         rng = np.random.default_rng(np.random.randint(2 ** 31))
         raw = self.body.deformed(i, rng)
-        points, area, keep = raw["points"], raw["area"], raw["keep"]
+        body = resample(raw["points"], raw["area"], raw["keep"], self.body_points, rng)
+        dense = self._dense(i, raw)
+        points, area, keep = dense if dense is not None else (raw["points"], raw["area"], raw["keep"])
         h = int(self._heads[i])
         center = raw["joints"][h]
         dist = np.linalg.norm(points - center, axis=1)
@@ -96,7 +136,6 @@ class HeadDataset(Dataset):
             in_head[nearest] = True
             scale = max(self.radius, float(dist[nearest].max()) + 1e-6)
         head = (resample(points, area, in_head, self.head_points, rng) - center) / scale
-        body = resample(points, area, keep, self.body_points, rng)
         joints, parents, presence = local_skeleton(raw["joints"], raw["parents"], raw["presence"], h, self.radius)
         return {
             "points": torch.from_numpy(np.ascontiguousarray(head, dtype=np.float32)),

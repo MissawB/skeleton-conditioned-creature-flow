@@ -136,6 +136,7 @@ class AXLDataset(Dataset):
         parents = meta["parents"][j0:j1].astype(np.int64)
         presence = np.ones(len(joints), np.float32)
         area, keep = np.ones(len(points)), np.ones(len(points), bool)
+        rest_joints, applied = joints, None
 
         if self.augment if augment is None else augment:
             skin_idx = np.asarray(arrays["skin_idx"][p0:p1])
@@ -145,8 +146,10 @@ class AXLDataset(Dataset):
             kept = keep_mask(points, skin_idx, skin_w, joints, parents, params.presence)
             if kept.any():
                 points, joints, area = deform(points, skin_idx, skin_w, joints, parents, params)
-                keep, presence = kept, params.presence.astype(np.float32)
-        return {"points": points, "area": area, "keep": keep, "joints": joints, "parents": parents, "presence": presence}
+                keep, presence, applied = kept, params.presence.astype(np.float32), params
+        # rest_joints and params let other points of the same creature (dense heads) follow the same deformation
+        return {"points": points, "area": area, "keep": keep, "joints": joints, "parents": parents, "presence": presence,
+                "rest_joints": rest_joints, "params": applied}
 
     def __getitem__(self, i: int) -> dict:
         rng = np.random.default_rng(np.random.randint(2 ** 31))

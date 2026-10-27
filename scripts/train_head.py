@@ -37,7 +37,7 @@ def main():
     checkpoint_dir = args.checkpoint_dir or t["checkpoint_dir"]
 
     dataset = HeadDataset(d["cache_dir"], "train", head_points=d["head_points"], body_points=d["body_points"],
-                          augment=True, max_shards=args.max_shards)
+                          augment=True, max_shards=args.max_shards, dense_dir=d.get("dense_dir"))
     sampler = WeightedRandomSampler(torch.as_tensor(sampling_weights(dataset.groups, d["animal_ratio"])), num_samples=len(dataset))
     fm = build_head_flow(cfg)
     trainer = Trainer(fm, dataset, batch_size=t["batch_size"], lr=t["learning_rate"], weight_decay=t["weight_decay"],

@@ -76,3 +76,36 @@ def test_head_dataset_pickles_without_open_memmaps(tmp_path):
     clone = pickle.loads(pickle.dumps(ds))
     assert clone.body._arrays == {}
     assert clone[0]["points"].shape == ds[0]["points"].shape
+
+
+def _dense(tmp_path):
+    from data.axl.build_heads import build_heads
+    joints = SMALQuadrupedGenerator(seed=0).generate_instance("felidae")["joints"]
+    models = [prism_model(joints, np.array(PARENT_INDICES), "quad", joint_names=JOINT_NAMES),
+              prism_model(joints, np.array(PARENT_INDICES), "quad2", joint_names=JOINT_NAMES),
+              prism_model(np.array([[0, 0, 0], [0.5, 0.2, 0]]), np.array([-1, 0]), "stick")]
+    write_mirror(tmp_path / "mirror", "train", models, {"quad": ["animal"], "quad2": ["animal"], "stick": ["animal"]})
+    open_fn = lambda p: pq.ParquetFile(tmp_path / "mirror" / p)
+    build_split("train", tmp_path / "cache", num_points=4096, open_fn=open_fn)
+    build_heads("train", tmp_path / "cache", tmp_path / "heads", 1024, open_fn)
+    return str(tmp_path / "cache"), str(tmp_path / "heads")
+
+
+def test_dense_head_crop_is_deformed_like_the_body(tmp_path):
+    cache, heads = _dense(tmp_path)
+    ds = HeadDataset(cache, "train", head_points=1024, body_points=4096, augment=True, dense_dir=heads)
+    np.random.seed(0)
+    for _ in range(5):
+        item = ds[0]
+        head = item["points"] * 0.25 + item["center"]
+        near_body = item["body_points"][(item["body_points"] - item["center"]).norm(dim=1) < 0.25]
+        assert item["points"].norm(dim=1).max() <= 1 + 1e-5
+        assert torch.cdist(head, near_body).min(dim=1).values.median() < 0.02
+
+
+def test_dense_head_dataset_keeps_only_creatures_with_a_dense_head(tmp_path):
+    cache, heads = _dense(tmp_path)
+    ds = HeadDataset(cache, "train", augment=False, dense_dir=heads)
+    assert sorted(ds.uuids.tolist()) == ["quad", "quad2"] and ds.excluded_heads == 1
+    clone = pickle.loads(pickle.dumps(ds))      # our own object, as DataLoader workers under spawn
+    assert clone._dense_arrays == {} and clone[0]["points"].shape == (2048, 3)

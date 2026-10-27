@@ -30,9 +30,12 @@ def plate_indices(groups: np.ndarray, named: np.ndarray, seed: int = 42) -> list
         out += [int(i) for i in order if named[i]][:count]
     return out
 
-def creature(ds, i):
-    item = ds[i]
-    return dict(item, names=ds.joint_names(i))
+def creature(ds, i, heads=None):
+    """Test creature i with its joint names and, when a dense head exists, the real head to compare against."""
+    item = dict(ds[i], names=ds.joint_names(i))
+    dense = heads._dense(i, {"params": None}) if heads is not None else None
+    item["head_points"] = torch.from_numpy(dense[0]) if dense is not None else item["points"]
+    return item
 
 def body_code(fm, points):
     # Same input as the head model's training: a 2048-point cloud of the whole creature
@@ -99,7 +102,8 @@ def main():
 
     ds = AXLDataset(body_cfg["data"]["cache_dir"], "test", num_points=DENSE, augment=False)
     # The creatures the head model is meant for: a named head joint with enough real points around it (as in training)
-    usable = set(HeadDataset(body_cfg["data"]["cache_dir"], "test", augment=False).uuids.tolist())
+    heads = HeadDataset(body_cfg["data"]["cache_dir"], "test", augment=False, dense_dir=cfg["data"].get("dense_dir"))
+    usable = set(heads.uuids.tolist())
     named = np.array([u in usable for u in ds.uuids.tolist()])
     rng = np.random.default_rng(0)
     pool = np.where(named)[0]
@@ -109,13 +113,13 @@ def main():
     gaps = {"axl_v4": [], "passe visage": [], "passe visage, squelette seul": []}
     seconds, creatures = [], []
     for n, i in enumerate(chosen):
-        c = creature(ds, i)
+        c = creature(ds, i, heads)
         center = c["joints"][named_head(c["names"], c["parents"].numpy())].float()
         z, with_z, no_z, s = run(body_fm, head_fm, c, n, head_points)
         body = body_cloud(body_fm, c, z, n)
         seconds.append(s)
         for name, cloud in (("axl_v4", body), ("passe visage", with_z), ("passe visage, squelette seul", no_z)):
-            gaps[name].append(head_gap(cloud, c["points"], center))
+            gaps[name].append(head_gap(cloud, c["head_points"], center))
         creatures.append((c, z))
     results = {name: float(np.nanmedian(v)) for name, v in gaps.items()}
     for name, value in results.items():
@@ -131,11 +135,11 @@ def main():
     if args.plate:
         rows = []
         for r, i in enumerate(plate_indices(ds.groups, named)):
-            c = creature(ds, i)
+            c = creature(ds, i, heads)
             center = c["joints"][named_head(c["names"], c["parents"].numpy())].float()
             z, with_z, no_z, _ = run(body_fm, head_fm, c, 7, head_points)
             body = body_cloud(body_fm, c, z, 7)
-            rows.append({"title": f"{ds.groups[i]} {ds.uuids[i][:8]}", "center": center, "réel": c["points"], "axl_v4": body,
+            rows.append({"title": f"{ds.groups[i]} {ds.uuids[i][:8]}", "center": center, "réel": c["head_points"], "axl_v4": body,
                          "passe visage": with_z, "passe visage, squelette seul": no_z,
                          "assemblé": blend_head(body, with_z, center, generator=torch.Generator().manual_seed(r))})
         draw_plate(rows, args.plate)

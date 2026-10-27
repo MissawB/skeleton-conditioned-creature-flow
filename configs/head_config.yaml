@@ -3,6 +3,7 @@ data:
   cache_dir: "data/cache/axl"
   head_points: 2048
   body_points: 2048          # whole-creature cloud fed to the frozen body encoder for z
+  dense_dir: "data/cache/axl_heads"   # 8192 mesh points per head (build_head_cache.py); the body cache has ~200-300
   animal_ratio: 0.7
   num_workers: 6
 
@@ -28,7 +29,7 @@ training:
   z_drop_prob: 0.3
   ot_iters: 20
   save_every: 1
-  checkpoint_dir: "checkpoints/head_v1"
+  checkpoint_dir: "checkpoints/head_v2"
   device: "cuda"
 
 sampling:

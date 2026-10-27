@@ -50,7 +50,8 @@ def head_skeleton_sensitivity(head_fm, a: dict, b: dict, z_b: torch.Tensor, num_
     """
     CD(head(skeleton A, z_B), head(skeleton B, z_B)) / CD(real head A, real head B), both in local frames: with the
     code fixed, does the local skeleton still change the head? Near 0 means z bypasses it. a and b hold joints,
-    parents, presence, names and points (real cloud), as tensors in the creature frame.
+    parents, presence, names and points (real cloud; head_points, a denser real head, is used when given),
+    as tensors in the creature frame.
     """
     gens, reals = [], []
     for c in (a, b):
@@ -58,6 +59,7 @@ def head_skeleton_sensitivity(head_fm, a: dict, b: dict, z_b: torch.Tensor, num_
         center = c["joints"][head].float()
         g = torch.Generator(device=head_fm.model.data_scale.device).manual_seed(seed)
         gens.append(generate_head(head_fm, c["joints"], c["parents"], c["presence"], c["names"], z_b, num_points, generator=g) - center)
-        real = c["points"][(c["points"] - center).norm(dim=1) < radius] - center
+        cloud = c.get("head_points", c["points"])
+        real = cloud[(cloud - center).norm(dim=1) < radius] - center
         reals.append(real)
     return (compute_chamfer_distance(gens[0], gens[1]) / compute_chamfer_distance(reals[0], reals[1]).clamp_min(1e-12)).item()
