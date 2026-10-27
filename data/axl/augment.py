@@ -191,5 +191,8 @@ def resample(points: np.ndarray, point_area_scale: np.ndarray, keep: np.ndarray,
     """Draws num_points with replacement among kept points, in proportion to the surface each one now stands for."""
     candidates = np.where(keep)[0]
     weights = np.asarray(point_area_scale, dtype=np.float64)[candidates]
-    chosen = rng.choice(candidates, size=num_points, p=weights / weights.sum())
+    total = weights.sum()
+    # A part shrunk to nothing keeps its points but leaves them no surface: fall back to a uniform draw
+    p = weights / total if np.isfinite(total) and total > 0 else None
+    chosen = rng.choice(candidates, size=num_points, p=p)
     return points[chosen]
