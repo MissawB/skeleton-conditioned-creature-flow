@@ -3,6 +3,7 @@ from typing import Optional
 import torch
 from data.axl.dataset import collate_skeletons
 from data.axl.head import HEAD_RADIUS, local_skeleton, named_head
+from pipeline.metrics import compute_chamfer_distance
 
 @torch.no_grad()
 def generate_head(head_fm, joints: torch.Tensor, parents: torch.Tensor, presence: torch.Tensor, names: list,
@@ -43,3 +44,20 @@ def head_gap(generated_head: torch.Tensor, real: torch.Tensor, center: torch.Ten
     if not len(gen) or not len(ref):
         return float("nan")
     return torch.cdist(gen.float(), ref.float()).min(dim=1).values.median().item()
+
+def head_skeleton_sensitivity(head_fm, a: dict, b: dict, z_b: torch.Tensor, num_points: int = 2048, seed: int = 0,
+                              radius: float = HEAD_RADIUS) -> float:
+    """
+    CD(head(skeleton A, z_B), head(skeleton B, z_B)) / CD(real head A, real head B), both in local frames: with the
+    code fixed, does the local skeleton still change the head? Near 0 means z bypasses it. a and b hold joints,
+    parents, presence, names and points (real cloud), as tensors in the creature frame.
+    """
+    gens, reals = [], []
+    for c in (a, b):
+        head = named_head(c["names"], c["parents"].numpy())
+        center = c["joints"][head].float()
+        g = torch.Generator(device=head_fm.model.data_scale.device).manual_seed(seed)
+        gens.append(generate_head(head_fm, c["joints"], c["parents"], c["presence"], c["names"], z_b, num_points, generator=g) - center)
+        real = c["points"][(c["points"] - center).norm(dim=1) < radius] - center
+        reals.append(real)
+    return (compute_chamfer_distance(gens[0], gens[1]) / compute_chamfer_distance(reals[0], reals[1]).clamp_min(1e-12)).item()
