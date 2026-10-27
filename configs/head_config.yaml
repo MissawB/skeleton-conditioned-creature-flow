@@ -1,0 +1,35 @@
+# Head model of the face pass (stage 2b): heads cropped around the named head joint, in a local unit frame
+data:
+  cache_dir: "data/cache/axl"
+  head_points: 2048
+  body_points: 2048          # whole-creature cloud fed to the frozen body encoder for z
+  animal_ratio: 0.7
+  num_workers: 6
+
+body_checkpoint: "checkpoints/axl_v4/model_epoch_010.pt"   # its shape encoder gives z, frozen
+
+model:
+  hidden_dim: 192
+  num_layers: 6
+  num_heads: 6
+  z_dim: 64
+  data_scale: 2.4            # measured: augmented head crops have std 0.410 (500 items), so std * 2.4 ~ 1 like the noise
+
+training:
+  batch_size: 16
+  learning_rate: 0.0002
+  lr_schedule: "cosine"
+  warmup_steps: 1000
+  min_lr_ratio: 0.1
+  weight_decay: 0.00001
+  num_epochs: 8
+  mixed_precision: "bf16"
+  ema_decay: 0.995
+  z_drop_prob: 0.3
+  ot_iters: 20
+  save_every: 1
+  checkpoint_dir: "checkpoints/head_v1"
+  device: "cuda"
+
+sampling:
+  num_steps: 10
