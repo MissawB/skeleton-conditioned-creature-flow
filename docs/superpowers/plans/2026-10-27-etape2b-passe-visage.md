@@ -273,3 +273,28 @@ L'essai court a échoué : écart dans la tête de 0.032, contre un seuil de 0.0
 ### Task 12 : nouvel essai court, décision, puis run complet
 
 Même règle que la tâche 7 : 3 époques, évaluation, seuil 0.018 **et** planche structurée. Si l'essai passe, run complet comme dans la tâche 8, puis documentation. Sinon, arrêt et rapport à l'utilisateur, sans autre réglage.
+
+---
+
+## Avenant 2 du 2026-10-27 : code propre aux têtes (piste 2, choisie par l'utilisateur)
+
+Le second essai a échoué : 0.028. Le diagnostic de surapprentissage (0.012 sur sa propre tête contre 0.028 sur la tête d'une autre créature) met en cause le conditionnement, pas l'architecture.
+
+### Task 13 : modèle de tête avec son propre code
+
+**Files :** Modify `scripts/train_head.py`, `scripts/evaluate_head.py`, `configs/head_config.yaml` ; Test `tests/test_train_head.py`, `tests/test_evaluate_head.py`
+
+**Interfaces :**
+- `build_head_flow(cfg)` : si `cfg["model"]["head_code"]` est vrai, renvoie un `CreatureFlowMatching(dit, ShapeEncoder(z_dim), z_drop_prob, ot_iters, stochastic_z=False)`. Son encodeur est entraînable et lit les recadrages de tête, en unités de données. Sinon, le comportement actuel (`HeadFlowMatching`, encodeur du corps figé) est conservé.
+- `head_code(head_fm, head_points_local) -> z` dans `scripts/evaluate_head.py` : le code d'une tête réelle, dans le repère local unité ; il vaut `head_fm.encode` sur au plus 2048 points.
+- `evaluate_head.py` choisit le code selon le modèle :
+  - code du corps pour un `HeadFlowMatching` ;
+  - sinon, code de la vraie tête dense du test (points dans le rayon, ramenés en local).
+- Config : `head_code: true`, `checkpoint_dir: checkpoints/head_v3`.
+- Tests :
+  - `test_build_head_flow_with_head_code_trains_its_own_encoder` : un `CreatureFlowMatching` est renvoyé, ses paramètres d'encodeur demandent un gradient, et z vu par `z_proj` vaut `encoder(points * data_scale)` ;
+  - `test_head_code_reads_the_local_head` : le z obtenu vaut `encode` sur les points sous-échantillonnés, et il est déterministe.
+
+### Task 14 : troisième essai court, décision, puis run complet
+
+Même règle que la tâche 12 : 3 époques dans `checkpoints/head_trial3`, seuil de 0.018 **et** planche structurée. En cas de succès, run complet (tâche 8) puis documentation ; en cas d'échec, arrêt et rapport.
