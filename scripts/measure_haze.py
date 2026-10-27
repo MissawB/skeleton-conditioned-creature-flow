@@ -105,17 +105,55 @@ def score(args):
     real, gen, groups = torch.from_numpy(data["real"]).float(), torch.from_numpy(data["gen"]).float(), data["groups"]
     rows = [haze_stats(g, r) for g, r in zip(gen, real)]
     results = {"raw": median_stats(rows), "perfect": median_stats([perfect_stats(r) for r in real])}
+    columns = {"réel": real.numpy(), "brut": gen.numpy()}
+    if getattr(args, "cleaner", None):
+        import time
+        import yaml
+        from scripts.train_cleaner import load_cleaner
+        with open(args.config, encoding="utf-8") as f:
+            cleaner = load_cleaner(yaml.safe_load(f), args.cleaner, _device)
+        cleaned, seconds = [], []
+        for g in gen:
+            if _device == "cuda":
+                torch.cuda.synchronize()
+            began = time.time()
+            out = cleaner.clean(g[None].to(_device), passes=args.passes)
+            if _device == "cuda":
+                torch.cuda.synchronize()
+            seconds.append(time.time() - began)
+            cleaned.append(out[0].cpu())
+        cleaned_rows = [haze_stats(c, r) for c, r in zip(cleaned, real)]
+        results["cleaned"] = median_stats(cleaned_rows)
+        results["ms_per_creature"] = float(np.median(seconds) * 1000)
+        columns["nettoyé"] = torch.stack(cleaned).numpy()
+        rows = cleaned_rows
     for name, part in results.items():
-        print(f"{name:8s}", " | ".join(f"{k} {v:.4f}" for k, v in part.items()))
+        if isinstance(part, dict):
+            print(f"{name:8s}", " | ".join(f"{k} {v:.4f}" for k, v in part.items()))
     for group in ("animal", "humanoid"):
         sel = [rows[n] for n in range(len(rows)) if groups[n] == group]
         if sel:
-            print(f"  {group} ({len(sel)}) raw out>0.05 {median_stats(sel)['out>0.05']:.4f}")
+            print(f"  {group} ({len(sel)}) {'cleaned' if 'cleaned' in results else 'raw'} out>0.05 "
+                  f"{median_stats(sel)['out>0.05']:.4f}")
     if args.plate:
-        draw_plate({"réel": real.numpy(), "brut": gen.numpy()}, groups, args.plate)
+        draw_plate(columns, groups, args.plate)
         print(f"Planche : {args.plate}")
     print(json.dumps(results))
     return results
+
+def perturbed(args):
+    """haze_stats of the real evaluation clouds hazed at a fixed level, to compare the haze model with axl_v4's haze."""
+    import dataclasses
+    import yaml
+    from data.surfaces import PerturbConfig, perturb
+    with open(args.config, encoding="utf-8") as f:
+        cfg = PerturbConfig(**yaml.safe_load(f)["perturb"])
+    cfg = dataclasses.replace(cfg, sigma_min=args.sigma, sigma_max=args.sigma)
+    real = torch.from_numpy(np.load(args.generated)["real"]).float()
+    g = torch.Generator().manual_seed(0)
+    stats = median_stats([haze_stats(perturb(r[None], r.shape[0], cfg, g)[0], r) for r in real])
+    print(f"sigma {args.sigma}", " | ".join(f"{k} {v:.4f}" for k, v in stats.items()))
+    return stats
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -129,8 +167,15 @@ def main():
     s = sub.add_parser("score")
     s.add_argument("--generated", required=True)
     s.add_argument("--plate", default=None)
+    s.add_argument("--cleaner", default=None, help="cleaner checkpoint applied to the generated clouds")
+    s.add_argument("--passes", type=int, default=2)
+    s.add_argument("--config", default="configs/cleaner_config.yaml")
+    p = sub.add_parser("perturbed")
+    p.add_argument("--generated", default="data/cache/haze/eval_8192.npz")
+    p.add_argument("--config", default="configs/cleaner_config.yaml")
+    p.add_argument("--sigma", type=float, required=True)
     args = parser.parse_args()
-    {"generate": generate, "score": score}[args.command](args)
+    {"generate": generate, "score": score, "perturbed": perturbed}[args.command](args)
 
 if __name__ == "__main__":
     main()

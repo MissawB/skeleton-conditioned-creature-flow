@@ -1,0 +1,38 @@
+# Learned surface cleaner: pulls the haze of axl_v4 back onto the surface (trained on real surfaces only)
+data:
+  cache_dir: "data/cache/axl"
+  num_points: 8192           # clean reference cloud per creature; the noisy input is a subsample of it
+  animal_ratio: 0.7
+  num_workers: 4
+  epoch_samples: 20000
+
+model:
+  k: 64                      # neighbours read by each point
+  hidden: 128
+  offset_scale: 10.0         # neighbour offsets are ~0.05: scaled to ~0.5 for the network
+
+perturb:                     # haze model, calibrated on axl_v4 (median 0.035, p90 0.09 away from the surface)
+  sigma_min: 0.005
+  sigma_max: 0.08
+  tail_fraction: 0.2
+  tail_scale: 2.5
+
+training:
+  batch_size: 8
+  queries: 1024              # points whose move is learned in each cloud
+  densities: [2048, 4096, 8192]
+  learning_rate: 0.0005
+  lr_schedule: "cosine"
+  warmup_steps: 500
+  min_lr_ratio: 0.1
+  weight_decay: 0.00001
+  num_epochs: 40
+  mixed_precision: "no"
+  ema_decay: 0.995
+  save_every: 1
+  checkpoint_dir: "checkpoints/cleaner_v1"
+  device: "cuda"
+
+validation:
+  path: "data/cache/haze/val_8192.npz"   # 60 test creatures disjoint from the evaluation set
+  passes: [1, 2, 3]
