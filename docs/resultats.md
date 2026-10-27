@@ -342,3 +342,30 @@ Le z de tête domine maintenant presque entièrement le squelette local (sensibi
 | 50 | 0.0232 | 0.0316 | 1825 ms |
 
 Passer de 10 à 50 pas ne gagne que 0.0003. La planche à 50 pas est identique à celle à 10 pas. Le flou autour de la surface est donc appris par le modèle et ne vient pas de l'intégration. On reste à 10 pas.
+
+## Nettoyeur de surface : essai court (cleaner_trial), arrêt tôt
+
+But : un réseau séparé, entraîné seulement sur de vraies surfaces, qui ramène sur la surface les points du flou de `axl_v4` (spec `docs/superpowers/specs/2026-10-27-nettoyeur-surface-design.md`). Règle d'arrêt tôt : passer sous 25 % de points à plus de 0.05 après un essai local d'une heure au plus.
+
+**Nettoyeur** : chaque point lit ses 64 plus proches voisins (PointNet local à deux niveaux, aucune mise en commun sur le nuage entier), 70 000 paramètres. Entraînement sur des surfaces réelles sous-échantillonnées (2048 à 8192 points) et perturbées par un bruit gaussien d'intensité tirée par créature, calibré sur `axl_v4` : à l'intensité 0.05, il donne 0.035 de médiane, 0.099 de p90 et 34.5 % au-delà de 0.05, contre 0.035, 0.092 et 34.7 % pour le générateur. Essai : 15 époques de 20 000 surfaces, 55 min sur la RTX 4060.
+
+Mesures sur les 60 créatures d'évaluation (8192 points, z encodé) :
+
+| | points à plus de 0.05 | écart médian | couverture (médiane / p90) |
+|---|---|---|---|
+| générateur parfait | 0 % | 0.013 | 0.013 / 0.023 |
+| `axl_v4` brut (référence retrouvée) | 34.7 % | 0.035 | 0.022 / 0.051 |
+| nettoyé, 1 passe | 31.9 % | 0.033 | 0.025 / 0.065 |
+| nettoyé, 3 passes | 30.0 % | 0.032 | 0.033 / 0.079 |
+| *bruit artificiel σ 0.05, brut* | *35.0 %* | *0.035* | *0.018 / 0.028* |
+| *bruit artificiel σ 0.05, nettoyé, 3 passes* | *3.3 %* | *0.018* | *0.017 / 0.033* |
+
+**Lecture** :
+- Le nettoyeur **fonctionne** sur le bruit qu'il a appris : de 35 % à 3 %, sans perte de couverture.
+- Sur `axl_v4`, il **ne gagne que 3 à 5 points** et dégrade la couverture : l'arrêt tôt est déclenché.
+- Les points éloignés du générateur ne bougent presque pas (déplacement médian 0.0075 pour des points à 0.064 de la surface). Localement, le flou de `axl_v4` ne ressemble pas à du bruit : c'est une couche dense et cohérente, que le réseau prend pour de la surface.
+- La planche (`docs/axl/plate_cleaner_trial.png`) le confirme : les contours se resserrent un peu, mais une partie du flou est une **erreur de forme** (tête cubique du robot, ailes et antennes de l'insecte absentes), qu'aucun nettoyage local ne peut corriger.
+
+**Conséquence** : le flou doit se corriger dans le générateur, ce qui est le plan B de la spec (voisinage local dans le réseau, entraînement qui insiste sur la fin de la trajectoire). Le nettoyeur reste disponible en finition (`checkpoints/cleaner_trial`, export ONNX testé).
+
+![Nettoyeur, essai court](axl/plate_cleaner_trial.png)
