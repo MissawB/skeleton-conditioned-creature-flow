@@ -234,3 +234,42 @@ Tâche opérationnelle, sans code nouveau sauf correctif.
 - [ ] **Step 2 : piloter Chrome ou Edge par Playwright ou Chrome DevTools (MCP).** Ouvrir `http://localhost:8765/?power=high-performance`, attendre `window.benchResults` (longueur 3), lire l'écart de parité. Attendu : un écart max < 1e-2, sinon diagnostiquer avant de publier un temps. Recommencer avec `?power=low-power` et noter l'adaptateur réellement obtenu.
 - [ ] **Step 3 : arrêter le serveur, consigner.** Dans `docs/resultats.md`, ajouter une section « Génération dans le navigateur » : tableau points → secondes par créature, adaptateur, et le nombre de points retenu pour la passe globale (le plus grand qui tient en 2 s sur la RTX 4060, avec la valeur sur le GPU intégré s'il a été obtenu). Mesurer aussi le modèle de tête s'il existe, en réutilisant `export_velocity`.
 - [ ] **Step 4 : commit.** `git commit -m "feat: WebGPU microbenchmark of the creature model"`
+
+---
+
+## Avenant du 2026-10-27 : têtes denses (choix de l'utilisateur après l'essai court)
+
+L'essai court a échoué : écart dans la tête de 0.032, contre un seuil de 0.018. La cause est la densité. Le cache n'a que 8192 points par créature, soit environ 200 à 300 points sur une tête humanoïde ; recadrer et agrandir ces points n'ajoute aucune information. L'utilisateur a choisi de construire des données denses autour des têtes. Les tâches 8 et 9 (run complet et benchmark) sont remplacées par les tâches 10 à 12. Le benchmark WebGPU de la tâche 9 a déjà été fait, sur `axl_v4`.
+
+### Task 10 : cache dense des têtes
+
+**Files :** Create `data/axl/build_heads.py`, `scripts/build_head_cache.py` ; Test `tests/test_build_heads.py`
+
+**Interfaces :**
+- `head_frame(raw_joints, cached_joints, cached_scale, R) -> centre` : retrouve la normalisation du cache à partir des articulations brutes et normalisées, avec `cached = (raw @ R - centre) * scale`.
+- `process_head(row, cached: dict, num_points, rng, radius=HEAD_RADIUS) -> dict` :
+  - `cached` contient `joints`, `parents`, `names` et `scale`, ceux du shard principal ;
+  - les faces candidates sont celles dont un sommet ou le centre est à moins de 1.5 rayon de la tête ;
+  - les points sont tirés selon l'aire, et ceux hors du rayon rejetés, jusqu'à `num_points` ;
+  - chaque point garde ses poids de peau (`point_skin`, top 4) ;
+  - `ValueError` si aucune surface n'est proche de la tête.
+- `build_head_row_group(split, index, cache_dir, out_dir, num_points, open_fn) -> (kept, rejected)` : shard `out_dir/split/rgNNNN.npz` avec `points` (f16, repère de la créature), `skin_idx`, `skin_w` (u8), `point_offsets`, `uuids`. Il ne traite que les uuids du shard principal qui ont une tête nommée (`named_head`). La construction reprend là où elle s'est arrêtée, comme `build_split`.
+- CLI : `scripts/build_head_cache.py --split train|test --cache data/cache/axl --out data/cache/axl_heads --points 8192 --workers N`.
+- Tests :
+  - `test_head_frame_recovers_the_cache_normalisation` ;
+  - `test_dense_head_points_lie_within_the_radius_and_on_the_cached_surface` : tous les points sont à moins de 0.25 de la tête, et à 0.02 près d'un point du cache principal construit avec le même maillage ;
+  - `test_creatures_without_named_head_get_no_dense_head`.
+
+### Task 11 : `HeadDataset` sur les têtes denses
+
+- `AXLDataset.deformed` renvoie aussi `rest_joints` et `params` (ou `None` sans augmentation), pour déformer d'autres points avec le même tirage.
+- `HeadDataset(..., dense_dir: Optional[str])` : s'il est fourni, le recadrage est tiré des points denses, déformés avec les mêmes `params` que le corps (`deform`, et `keep_mask` pour les parties retirées). Les créatures retenues sont celles qui ont une tête dense. `min_head_points` ne sert plus que sans `dense_dir`.
+- `scripts/evaluate_head.py` mesure l'écart et dessine la colonne « réel » sur la tête dense quand elle existe.
+- `configs/head_config.yaml` : `dense_dir: data/cache/axl_heads` ; `data_scale` est remesuré.
+- Tests :
+  - `test_dense_head_crop_is_deformed_like_the_body` : l'écart médian entre la tête recadrée, ramenée dans le repère de la créature, et les points du corps près de la tête est < 0.02 sous augmentation ;
+  - `test_dense_head_dataset_keeps_only_creatures_with_a_dense_head`.
+
+### Task 12 : nouvel essai court, décision, puis run complet
+
+Même règle que la tâche 7 : 3 époques, évaluation, seuil 0.018 **et** planche structurée. Si l'essai passe, run complet comme dans la tâche 8, puis documentation. Sinon, arrêt et rapport à l'utilisateur, sans autre réglage.
