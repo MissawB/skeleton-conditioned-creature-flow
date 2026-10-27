@@ -43,3 +43,35 @@ def test_onnx_matches_torch_on_other_sizes(exported):
     dit, path = exported
     assert _compare(path, dit, 4096, 7, 1) < 1e-3
     assert _compare(path, dit, 512, 60, 2) < 1e-3
+
+
+@pytest.fixture(scope="module")
+def exported_cleaner(tmp_path_factory):
+    from models.surface_cleaner import SurfaceCleaner
+    from scripts.export_onnx import export_cleaner
+    torch.manual_seed(0)
+    cleaner = SurfaceCleaner(k=16, hidden=32)
+    for p in cleaner.head[-1].parameters():
+        torch.nn.init.normal_(p, std=0.1)
+    path = tmp_path_factory.mktemp("onnx") / "cleaner.onnx"
+    export_cleaner(cleaner.eval(), str(path), num_points=2048)
+    return cleaner, path
+
+
+def _compare_cleaner(path, cleaner, n, seed):
+    points = torch.rand(1, n, 3, generator=torch.Generator().manual_seed(seed)) * 2 - 1
+    with torch.no_grad():
+        ref = cleaner(points).numpy()
+    out = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(None, {"points": points.numpy()})[0]
+    return np.abs(out - ref).max()
+
+
+def test_cleaner_onnx_matches_torch(exported_cleaner):
+    cleaner, path = exported_cleaner
+    assert _compare_cleaner(path, cleaner, 2048, 0) < 1e-4
+
+
+def test_cleaner_onnx_matches_torch_on_other_sizes(exported_cleaner):
+    cleaner, path = exported_cleaner
+    assert _compare_cleaner(path, cleaner, 300, 1) < 1e-4
+    assert _compare_cleaner(path, cleaner, 5000, 2) < 1e-4

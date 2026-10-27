@@ -32,6 +32,23 @@ def export_velocity(dit: CreatureDiT, path: str, num_points: int = 2048, num_joi
         torch.onnx.export(_Velocity(dit), example, path, dynamo=True, dynamic_shapes=dynamic,
                           input_names=list(INPUTS), output_names=["velocity"], external_data=False)
 
+class _Cleaner(nn.Module):
+    def __init__(self, cleaner):
+        super().__init__()
+        self.cleaner = cleaner
+
+    def forward(self, points):
+        return self.cleaner.displace(points, points)
+
+def export_cleaner(cleaner, path: str, num_points: int = 2048) -> None:
+    """One cloud (B = 1) with a dynamic number of points; the output is the move of each point (one cleaning pass)."""
+    cleaner = cleaner.eval()
+    points = torch.export.Dim("points", min=64, max=65536)
+    with torch.no_grad():
+        torch.onnx.export(_Cleaner(cleaner), (torch.rand(1, num_points, 3) * 2 - 1,), path, dynamo=True,
+                          dynamic_shapes={"points": {1: points}}, input_names=["points"], output_names=["displacement"],
+                          external_data=False)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/axl_config.yaml")
