@@ -1,0 +1,136 @@
+"""
+Measures the haze around generated surfaces (protocol of the 2026-10-27 exploration): generate writes axl_v4 clouds of a
+fixed creature set to an .npz, score reads them back and reports generated->real (precision) and real->generated (coverage).
+"""
+import argparse
+import json
+import os
+import sys
+from typing import Sequence
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
+import torch
+
+NUM_CREATURES, DENSE = 60, 8192
+_device = "cuda" if torch.cuda.is_available() else "cpu"
+
+def nn_dist(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Distance from each point of a to its nearest point of b."""
+    return torch.cdist(a[None].float().to(_device), b[None].float().to(_device))[0].min(dim=1).values.cpu()
+
+def haze_stats(gen: torch.Tensor, real: torch.Tensor) -> dict:
+    p, c = nn_dist(gen, real), nn_dist(real, gen)
+    return {"prec_med": p.median().item(), "prec_p90": p.quantile(0.9).item(), "out>0.02": (p > 0.02).float().mean().item(),
+            "out>0.05": (p > 0.05).float().mean().item(), "cov_med": c.median().item(), "cov_p90": c.quantile(0.9).item()}
+
+def perfect_stats(real: torch.Tensor) -> dict:
+    """Two independent draws of the same real surface: what a perfect generator would score."""
+    return haze_stats(real[::2], real[1::2])
+
+def select_creatures(ds, num: int, seed: int, exclude: Sequence[int] = ()) -> np.ndarray:
+    """Weighted 70/30 draw without replacement; seed 0 with nothing excluded is the exploration's draw."""
+    from data.axl.dataset import sampling_weights
+    pool = np.setdiff1d(np.arange(len(ds)), np.asarray(exclude, dtype=np.int64))
+    w = sampling_weights(np.asarray(ds.groups)[pool], 0.7)
+    return np.random.default_rng(seed).choice(pool, num, replace=False, p=w / w.sum())
+
+def median_stats(rows: list) -> dict:
+    return {k: float(np.median([r[k] for r in rows])) for k in rows[0]}
+
+def _generate(fm, ds, i: int, n: int, num_points: int, other=None):
+    """Real dense cloud of creature i and the axl_v4 cloud for its skeleton; with other, z is the mean of both codes."""
+    from data.axl.dataset import collate_skeletons
+    np.random.seed(n)
+    item = ds[int(i)]
+    real = item["points"]
+    z = fm.encode(real[::4][None].to(_device))
+    if other is not None:
+        np.random.seed(n)
+        z = 0.5 * (z + fm.encode(ds[int(other)]["points"][::4][None].to(_device)))
+    b = collate_skeletons([item])
+    args = [b[k].to(_device) for k in ("joints", "parents", "presence", "joint_mask")]
+    g = torch.Generator(device=_device).manual_seed(n)
+    gen = fm.sample(*args, z=z, num_points=num_points, generator=g)[1][0].float().cpu()
+    return real, gen
+
+def generate(args):
+    import yaml
+    from data.axl.dataset import AXLDataset
+    from scripts.evaluate_axl import load_flow
+    with open(args.config, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    torch.manual_seed(0)
+    fm = load_flow(cfg, args.checkpoint, _device)
+    ds = AXLDataset(cfg["data"]["cache_dir"], "test", num_points=DENSE, augment=False)
+    evaluation = select_creatures(ds, NUM_CREATURES, 0)
+    if args.set == "eval":
+        jobs = [(i, None) for i in evaluation]
+    elif args.set == "val":
+        jobs = [(i, None) for i in select_creatures(ds, NUM_CREATURES, 1, exclude=evaluation)]
+    else:
+        pairs = np.random.default_rng(2).choice(len(evaluation), size=(20, 2), replace=False)
+        jobs = [(evaluation[a], evaluation[b]) for a, b in pairs]
+    reals, gens = [], []
+    for n, (i, other) in enumerate(jobs):
+        real, gen = _generate(fm, ds, i, n, args.points, other)
+        reals.append(real.half().numpy())
+        gens.append(gen.half().numpy())
+    indices = np.array([i for i, _ in jobs])
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    np.savez(args.out, real=np.stack(reals), gen=np.stack(gens), indices=indices,
+             others=np.array([-1 if o is None else o for _, o in jobs]), groups=ds.groups[indices], uuids=ds.uuids[indices])
+    print(f"{len(jobs)} creatures -> {args.out}")
+
+def draw_plate(columns: dict, groups, path: str, rows: int = 6):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    names = list(columns)
+    rows = min(rows, len(groups))
+    fig, axes = plt.subplots(rows, len(names), figsize=(3 * len(names), 3 * rows), squeeze=False)
+    for r in range(rows):
+        for c, name in enumerate(names):
+            x = columns[name][r]
+            ax = axes[r, c]
+            ax.scatter(x[:, 2], x[:, 1], s=0.3, c=x[:, 0], cmap="viridis", linewidths=0)
+            ax.set_xlim(-1, 1); ax.set_ylim(-1, 1); ax.set_aspect("equal"); ax.set_xticks([]); ax.set_yticks([])
+            ax.set_title(f"{groups[r]} · {name}" if c == 0 else name, fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path, dpi=90)
+    plt.close(fig)
+
+def score(args):
+    data = np.load(args.generated)
+    real, gen, groups = torch.from_numpy(data["real"]).float(), torch.from_numpy(data["gen"]).float(), data["groups"]
+    rows = [haze_stats(g, r) for g, r in zip(gen, real)]
+    results = {"raw": median_stats(rows), "perfect": median_stats([perfect_stats(r) for r in real])}
+    for name, part in results.items():
+        print(f"{name:8s}", " | ".join(f"{k} {v:.4f}" for k, v in part.items()))
+    for group in ("animal", "humanoid"):
+        sel = [rows[n] for n in range(len(rows)) if groups[n] == group]
+        if sel:
+            print(f"  {group} ({len(sel)}) raw out>0.05 {median_stats(sel)['out>0.05']:.4f}")
+    if args.plate:
+        draw_plate({"réel": real.numpy(), "brut": gen.numpy()}, groups, args.plate)
+        print(f"Planche : {args.plate}")
+    print(json.dumps(results))
+    return results
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    g = sub.add_parser("generate")
+    g.add_argument("--config", default="configs/axl_config.yaml")
+    g.add_argument("--checkpoint", default="checkpoints/axl_v4/model_epoch_010.pt")
+    g.add_argument("--set", choices=("eval", "val", "mixed"), default="eval")
+    g.add_argument("--points", type=int, choices=(8192, 2048), default=8192)
+    g.add_argument("--out", required=True)
+    s = sub.add_parser("score")
+    s.add_argument("--generated", required=True)
+    s.add_argument("--plate", default=None)
+    args = parser.parse_args()
+    {"generate": generate, "score": score}[args.command](args)
+
+if __name__ == "__main__":
+    main()
