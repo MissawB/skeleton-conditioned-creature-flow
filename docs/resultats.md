@@ -332,3 +332,13 @@ Seuil : 0.018. **NO-GO.**
 - les détails (visage, lunettes, cornes) manquent.
 
 Le z de tête domine maintenant presque entièrement le squelette local (sensibilité 0.06).
+
+**Pas d'Euler (même checkpoint, tête seule ; le corps garde 10 pas).**
+
+| Pas | avec z | squelette seul | temps par tête |
+|---|---|---|---|
+| 10 | 0.0235 | 0.0308 | 373 ms |
+| 30 | 0.0233 | 0.0315 | 1076 ms |
+| 50 | 0.0232 | 0.0316 | 1825 ms |
+
+Passer de 10 à 50 pas ne gagne que 0.0003. La planche à 50 pas est identique à celle à 10 pas. Le flou autour de la surface est donc appris par le modèle et ne vient pas de l'intégration. On reste à 10 pas.

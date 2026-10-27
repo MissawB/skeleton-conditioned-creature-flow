@@ -63,15 +63,15 @@ def conditioning_code(head_fm, c, body_z, center):
     near = cloud[(cloud - center).norm(dim=1) < HEAD_RADIUS]
     return head_code(head_fm, (near - center) / HEAD_RADIUS)
 
-def run(body_fm, head_fm, c, seed, head_points, center):
+def run(body_fm, head_fm, c, seed, head_points, center, steps=10):
     z = body_code(body_fm, c["points"])
     hz = conditioning_code(head_fm, c, z, center)
     g = torch.Generator(device=head_fm.model.data_scale.device).manual_seed(seed)
     began = time.time()
-    with_z = generate_head(head_fm, c["joints"], c["parents"], c["presence"], c["names"], hz, head_points, generator=g)
+    with_z = generate_head(head_fm, c["joints"], c["parents"], c["presence"], c["names"], hz, head_points, num_steps=steps, generator=g)
     seconds = time.time() - began
     g = torch.Generator(device=head_fm.model.data_scale.device).manual_seed(seed)
-    no_z = generate_head(head_fm, c["joints"], c["parents"], c["presence"], c["names"], None, head_points, generator=g)
+    no_z = generate_head(head_fm, c["joints"], c["parents"], c["presence"], c["names"], None, head_points, num_steps=steps, generator=g)
     return z, hz, with_z, no_z, seconds
 
 def draw_plate(rows, path):
@@ -103,6 +103,7 @@ def main():
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--num", type=int, default=200)
     parser.add_argument("--plate", default=None, help="output PNG of the fixed head plate")
+    parser.add_argument("--steps", type=int, default=10, help="Euler steps of the head model (the body keeps 10)")
     args = parser.parse_args()
     with open(args.config, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
@@ -132,7 +133,7 @@ def main():
     for n, i in enumerate(chosen):
         c = creature(ds, i, heads)
         center = c["joints"][named_head(c["names"], c["parents"].numpy())].float()
-        z, hz, with_z, no_z, s = run(body_fm, head_fm, c, n, head_points, center)
+        z, hz, with_z, no_z, s = run(body_fm, head_fm, c, n, head_points, center, args.steps)
         body = body_cloud(body_fm, c, z, n)
         seconds.append(s)
         for name, cloud in (("axl_v4", body), ("passe visage", with_z), ("passe visage, squelette seul", no_z)):
@@ -154,7 +155,7 @@ def main():
         for r, i in enumerate(plate_indices(ds.groups, named)):
             c = creature(ds, i, heads)
             center = c["joints"][named_head(c["names"], c["parents"].numpy())].float()
-            z, _, with_z, no_z, _ = run(body_fm, head_fm, c, 7, head_points, center)
+            z, _, with_z, no_z, _ = run(body_fm, head_fm, c, 7, head_points, center, args.steps)
             body = body_cloud(body_fm, c, z, 7)
             rows.append({"title": f"{ds.groups[i]} {ds.uuids[i][:8]}", "center": center, "réel": c["head_points"], "axl_v4": body,
                          "passe visage": with_z, "passe visage, squelette seul": no_z,
