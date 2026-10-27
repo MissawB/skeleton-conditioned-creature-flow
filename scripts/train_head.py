@@ -12,14 +12,23 @@ from torch.utils.data import WeightedRandomSampler
 from data.axl.dataset import sampling_weights
 from data.axl.head import HeadDataset, collate_heads
 from models.creature_dit import CreatureDiT
+from models.creature_flow import CreatureFlowMatching
 from models.head_flow import HeadFlowMatching, load_body_encoder
+from models.shape_encoder import ShapeEncoder
 from pipeline.trainer import Trainer
 
-def build_head_flow(cfg: dict) -> HeadFlowMatching:
+def build_head_flow(cfg: dict) -> CreatureFlowMatching:
+    """
+    With model.head_code, the head model learns its own code from the head crops (the body code says too little
+    about a face: trial 2); otherwise z is the frozen code of the body checkpoint.
+    """
     m, t = cfg["model"], cfg["training"]
-    encoder, body_scale = load_body_encoder(cfg["body_checkpoint"], z_dim=m["z_dim"])
     dit = CreatureDiT(hidden_dim=m["hidden_dim"], num_layers=m["num_layers"], num_heads=m["num_heads"],
                       z_dim=m["z_dim"], data_scale=m["data_scale"])
+    if m.get("head_code"):
+        return CreatureFlowMatching(dit, ShapeEncoder(z_dim=m["z_dim"]), z_drop_prob=t["z_drop_prob"],
+                                    ot_iters=t["ot_iters"], stochastic_z=False)
+    encoder, body_scale = load_body_encoder(cfg["body_checkpoint"], z_dim=m["z_dim"])
     return HeadFlowMatching(dit, encoder, body_scale, z_drop_prob=t["z_drop_prob"], ot_iters=t["ot_iters"])
 
 def main():

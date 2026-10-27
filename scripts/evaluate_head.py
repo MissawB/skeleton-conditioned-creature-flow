@@ -15,6 +15,7 @@ import yaml
 from data.axl.dataset import AXLDataset, collate_skeletons, sampling_weights
 from data.axl.head import HEAD_RADIUS, HeadDataset, named_head
 from pipeline.face_pass import blend_head, generate_head, head_gap, head_skeleton_sensitivity
+from models.head_flow import HeadFlowMatching
 from scripts.evaluate_axl import load_flow
 from scripts.train_head import build_head_flow
 
@@ -47,15 +48,31 @@ def body_cloud(fm, c, z, seed):
     g = torch.Generator(device=fm.model.data_scale.device).manual_seed(seed)
     return fm.sample(*args, z=z, num_points=DENSE, generator=g)[1][0].float().cpu()
 
-def run(body_fm, head_fm, c, seed, head_points):
+def head_code(head_fm, local):
+    """Code of a real head given in the local unit frame, from at most 2048 of its points."""
+    step = max(1, len(local) // 2048)
+    head_fm.model.eval()     # fixed subsample: the same head always gets the same code
+    with torch.no_grad():
+        return head_fm.encode(local[::step][None].to(head_fm.model.data_scale.device))
+
+def conditioning_code(head_fm, c, body_z, center):
+    # A head model with its own code reads the real dense head; the trial models read the body code
+    if isinstance(head_fm, HeadFlowMatching):
+        return body_z
+    cloud = c["head_points"]
+    near = cloud[(cloud - center).norm(dim=1) < HEAD_RADIUS]
+    return head_code(head_fm, (near - center) / HEAD_RADIUS)
+
+def run(body_fm, head_fm, c, seed, head_points, center):
     z = body_code(body_fm, c["points"])
+    hz = conditioning_code(head_fm, c, z, center)
     g = torch.Generator(device=head_fm.model.data_scale.device).manual_seed(seed)
     began = time.time()
-    with_z = generate_head(head_fm, c["joints"], c["parents"], c["presence"], c["names"], z, head_points, generator=g)
+    with_z = generate_head(head_fm, c["joints"], c["parents"], c["presence"], c["names"], hz, head_points, generator=g)
     seconds = time.time() - began
     g = torch.Generator(device=head_fm.model.data_scale.device).manual_seed(seed)
     no_z = generate_head(head_fm, c["joints"], c["parents"], c["presence"], c["names"], None, head_points, generator=g)
-    return z, with_z, no_z, seconds
+    return z, hz, with_z, no_z, seconds
 
 def draw_plate(rows, path):
     columns = ["réel", "axl_v4", "passe visage", "passe visage, squelette seul"]
@@ -115,12 +132,12 @@ def main():
     for n, i in enumerate(chosen):
         c = creature(ds, i, heads)
         center = c["joints"][named_head(c["names"], c["parents"].numpy())].float()
-        z, with_z, no_z, s = run(body_fm, head_fm, c, n, head_points)
+        z, hz, with_z, no_z, s = run(body_fm, head_fm, c, n, head_points, center)
         body = body_cloud(body_fm, c, z, n)
         seconds.append(s)
         for name, cloud in (("axl_v4", body), ("passe visage", with_z), ("passe visage, squelette seul", no_z)):
             gaps[name].append(head_gap(cloud, c["head_points"], center))
-        creatures.append((c, z))
+        creatures.append((c, hz))
     results = {name: float(np.nanmedian(v)) for name, v in gaps.items()}
     for name, value in results.items():
         print(f"écart médian dans la tête, {name} : {value:.4f}", flush=True)
@@ -137,7 +154,7 @@ def main():
         for r, i in enumerate(plate_indices(ds.groups, named)):
             c = creature(ds, i, heads)
             center = c["joints"][named_head(c["names"], c["parents"].numpy())].float()
-            z, with_z, no_z, _ = run(body_fm, head_fm, c, 7, head_points)
+            z, _, with_z, no_z, _ = run(body_fm, head_fm, c, 7, head_points, center)
             body = body_cloud(body_fm, c, z, 7)
             rows.append({"title": f"{ds.groups[i]} {ds.uuids[i][:8]}", "center": center, "réel": c["head_points"], "axl_v4": body,
                          "passe visage": with_z, "passe visage, squelette seul": no_z,
