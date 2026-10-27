@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Banc WebGPU</title>
+  <style>
+    :root { --bg: #fafafa; --fg: #1d1d1f; --line: #d0d0d5; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #161618; --fg: #ececf0; --line: #3a3a40; } }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+    table { border-collapse: collapse; margin-top: 12px; }
+    td, th { border-bottom: 1px solid var(--line); padding: 4px 12px; text-align: right; }
+    #status { font-family: ui-monospace, monospace; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>Génération dans le navigateur (axl_v4, Euler 10)</h1>
+  <p>Paramètre d'URL <code>?power=low-power|high-performance</code> pour choisir le GPU.</p>
+  <div id="status">Chargement…</div>
+  <table id="results"><thead><tr><th>Points</th><th>Secondes par créature</th></tr></thead><tbody></tbody></table>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js"></script>
+  <script src="bench.js"></script>
+</body>
+</html>

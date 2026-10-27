@@ -254,6 +254,32 @@ z porte maintenant de l'information : avec le code d'une créature réelle, la g
 
 Revers : la sensibilité au squelette, z fixé, tombe de 0.68 à 0.19. Une partie de la forme passe désormais par z plutôt que par le squelette. Pour les chimères, où l'on mélangera à la fois les squelettes et les codes, c'est à surveiller : un z trop dominant ferait suivre le code plutôt que le squelette mélangé. Visuellement, la surface reste floue et les têtes restent illisibles ; ce sera le rôle de la passe visage.
 
+### Passe visage : premier essai (head_trial)
+
+Un second modèle (6 M de paramètres) apprend les têtes recadrées dans un rayon de 0.25 autour de l'articulation de tête nommée, ramenées à l'échelle unité. Il est conditionné par le squelette voisin et par le code z de la créature (encodeur de `axl_v4`, figé). 32 940 créatures ont une tête utilisable. Entraînement de 3 époques, 48 min. Évaluation sur 200 créatures de test, en écart médian des points générés aux vrais points dans la tête (unités de la créature) :
+
+| | Écart dans la tête |
+|---|---|
+| `axl_v4` (corps entier) | 0.030 |
+| Passe visage, avec z | 0.032 |
+| Passe visage, squelette seul | 0.036 |
+| Repère : la vraie tête d'une autre créature | 0.035 |
+| Repère : une boule uniforme | 0.047 |
+
+Planche : [`axl/plate_head_trial.png`](axl/plate_head_trial.png). Toutes les têtes générées se ressemblent : une boule parcourue de filaments. Le seuil fixé (0.018) n'est pas atteint. Sensibilité au squelette local, z fixé : 0.12 ; 0,38 s par tête sur la RTX 4060.
+
+### Génération dans le navigateur
+
+Le réseau de vitesse de `axl_v4` exporté en ONNX (43,7 Mo) tourne dans ONNX Runtime Web 1.20.1 sur WebGPU. La boucle d'Euler (10 pas) est en JavaScript. Sur 2048 points, l'écart maximal avec PyTorch est de 2·10⁻⁵. Chrome sous Windows ignore le choix du GPU (`powerPreference`) et a pris le GPU intégré AMD (RDNA 2), pas la RTX 4060 :
+
+| Points | Secondes par créature |
+|---|---|
+| 2048 | 9,4 |
+| 4096 | 30,9 |
+| 8192 | 44,3 |
+
+Le budget de 1 à 2 s n'est atteint à aucune taille sur ce GPU intégré. Banc : [`bench/webgpu/`](../bench/webgpu/), modèle à régénérer avec `scripts/export_onnx.py`.
+
 ---
 
 ## ⚠️ Limites
