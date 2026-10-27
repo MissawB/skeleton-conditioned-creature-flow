@@ -8,6 +8,19 @@ from models.shape_encoder import ShapeEncoder, kl_divergence, reparameterize
 
 BATCH_TENSORS = ("points", "joints", "parents", "presence", "joint_mask")
 
+def point_weights(points: torch.Tensor, joints: torch.Tensor, parents: torch.Tensor, joint_mask: torch.Tensor,
+                  far_weight: float, reach: float = 0.25, normalize: bool = True) -> torch.Tensor:
+    """
+    (B, N) loss weights, 1 + far_weight * clamp(d / reach, 0, 1) with d the distance to the skeleton (creature units):
+    the parts without bones (wings, antennae, cubic corners) are what the single code lost. Normalised to a mean of 1
+    per cloud so the loss keeps its scale.
+    """
+    from pipeline.creature_eval import distance_to_skeleton
+    with torch.no_grad():
+        d = torch.stack([distance_to_skeleton(p.float(), j.float(), par, m) for p, j, par, m in zip(points, joints, parents, joint_mask)])
+        w = 1 + far_weight * (d / reach).clamp(0, 1)
+        return w / w.mean(dim=1, keepdim=True) if normalize else w
+
 class CreatureModel(nn.Module):
     """Velocity network and shape encoder trained together (one optimizer, one EMA, one checkpoint)."""
 
@@ -23,12 +36,13 @@ class CreatureModel(nn.Module):
 class CreatureFlowMatching:
     def __init__(self, model: CreatureDiT, shape_encoder: ShapeEncoder, kl_weight: float = 1e-3,
                  z_drop_prob: float = 0.3, cond_drop_prob: float = 0.0, ot_iters: int = 20, online_ot: bool = True,
-                 stochastic_z: bool = True):
+                 stochastic_z: bool = True, far_weight: float = 0.0):
         self.model = CreatureModel(model, shape_encoder)
         self.kl_weight = kl_weight
         # False: z is the encoder mean, no sampling noise and no KL. The noisy code was drowned out (|mu| ~ 0.05
         # against unit noise) and the model ignored it; chimeras blend real codes, so no prior is needed
         self.stochastic_z = stochastic_z
+        self.far_weight = far_weight
         self.z_drop_prob = z_drop_prob
         self.cond_drop_prob = cond_drop_prob
         self.ot_iters = ot_iters
@@ -66,7 +80,13 @@ class CreatureFlowMatching:
         cond_mask = torch.rand(B, device=device) >= self.cond_drop_prob if self.cond_drop_prob > 0 else None
 
         pred = self.model.dit(x_t, t, joints, parents, presence, joint_mask, z=z, cond_mask=cond_mask)
-        fm = torch.mean((pred.float() - (x_1 - x_0).float()) ** 2)
+        err = (pred.float() - (x_1 - x_0).float()) ** 2
+        if self.far_weight > 0:
+            # Rows of err follow the target points x_1 (OT only reorders the noise)
+            w = point_weights(points, batch["joints"].to(device), parents, joint_mask, self.far_weight)
+            fm = (err.mean(dim=-1) * w).mean()
+        else:
+            fm = torch.mean(err)
         self.last_stats = {"fm": fm.item(), "kl": kl.item()}
         return fm + self.kl_weight * kl
 

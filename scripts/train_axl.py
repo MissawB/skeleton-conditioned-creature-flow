@@ -24,7 +24,8 @@ def build_flow(cfg: dict) -> CreatureFlowMatching:
     encoder = (ShapeTokenEncoder(num_tokens=tokens, token_dim=m["z_dim"], num_points=m.get("encoder_points", 2048))
                if tokens else ShapeEncoder(z_dim=m["z_dim"]))
     return CreatureFlowMatching(dit, encoder, kl_weight=t["kl_weight"],
-                                z_drop_prob=t["z_drop_prob"], ot_iters=t["ot_iters"], stochastic_z=t.get("stochastic_z", True))
+                                z_drop_prob=t["z_drop_prob"], ot_iters=t["ot_iters"], stochastic_z=t.get("stochastic_z", True),
+                                far_weight=t.get("far_weight", 0.0))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
