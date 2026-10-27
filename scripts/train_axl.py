@@ -13,13 +13,17 @@ from data.axl.dataset import AXLDataset, collate_skeletons, sampling_weights
 from models.creature_dit import CreatureDiT
 from models.creature_flow import CreatureFlowMatching
 from models.shape_encoder import ShapeEncoder
+from models.shape_tokens import ShapeTokenEncoder
 from pipeline.trainer import Trainer
 
 def build_flow(cfg: dict) -> CreatureFlowMatching:
     m, t = cfg["model"], cfg["training"]
+    tokens = m.get("num_shape_tokens", 0)
     dit = CreatureDiT(hidden_dim=m["hidden_dim"], num_layers=m["num_layers"], num_heads=m["num_heads"],
-                      z_dim=m["z_dim"], data_scale=m["data_scale"])
-    return CreatureFlowMatching(dit, ShapeEncoder(z_dim=m["z_dim"]), kl_weight=t["kl_weight"],
+                      z_dim=m["z_dim"], data_scale=m["data_scale"], num_shape_tokens=tokens)
+    encoder = (ShapeTokenEncoder(num_tokens=tokens, token_dim=m["z_dim"], num_points=m.get("encoder_points", 2048))
+               if tokens else ShapeEncoder(z_dim=m["z_dim"]))
+    return CreatureFlowMatching(dit, encoder, kl_weight=t["kl_weight"],
                                 z_drop_prob=t["z_drop_prob"], ot_iters=t["ot_iters"], stochastic_z=t.get("stochastic_z", True))
 
 def main():

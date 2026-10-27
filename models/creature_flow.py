@@ -55,7 +55,7 @@ class CreatureFlowMatching:
 
         z, kl = self._shape_code(batch, x_1)
         # Without z the model must still grow a creature from the skeleton alone
-        z = z * (torch.rand(B, 1, device=device) >= self.z_drop_prob)
+        z = z * (torch.rand(B, device=device) >= self.z_drop_prob).view(B, *[1] * (z.dim() - 1))
 
         x_0 = torch.randn_like(x_1)
         if self.online_ot:

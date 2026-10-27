@@ -20,11 +20,12 @@ class _Velocity(nn.Module):
         return self.dit(x_t, t, joints, parents, presence, joint_mask, z=z)
 
 def export_velocity(dit: CreatureDiT, path: str, num_points: int = 2048, num_joints: int = 32) -> None:
-    """One creature (B = 1), dynamic number of points and of joints; inputs already in data units."""
+    """One creature (B = 1), dynamic number of points and of joints; inputs already in data units. A shape-token model
+    takes z as (1, K, z_dim)."""
     dit = dit.eval()
     example = (torch.randn(1, num_points, 3), torch.rand(1), torch.randn(1, num_joints, 3) * 0.5,
                (torch.arange(num_joints) - 1)[None], torch.ones(1, num_joints), torch.ones(1, num_joints, dtype=torch.bool),
-               torch.zeros(1, dit.z_dim))
+               torch.zeros(1, dit.num_shape_tokens, dit.z_dim) if dit.num_shape_tokens else torch.zeros(1, dit.z_dim))
     points, joints = torch.export.Dim("points", min=32, max=65536), torch.export.Dim("joints", min=2, max=255)
     dynamic = {"x_t": {1: points}, "t": None, "joints": {1: joints}, "parents": {1: joints}, "presence": {1: joints},
                "joint_mask": {1: joints}, "z": None}

@@ -75,3 +75,34 @@ def test_cleaner_onnx_matches_torch_on_other_sizes(exported_cleaner):
     cleaner, path = exported_cleaner
     assert _compare_cleaner(path, cleaner, 300, 1) < 1e-4
     assert _compare_cleaner(path, cleaner, 5000, 2) < 1e-4
+
+
+@pytest.fixture(scope="module")
+def exported_tokens(tmp_path_factory):
+    torch.manual_seed(0)
+    dit = CreatureDiT(hidden_dim=32, num_layers=2, num_heads=4, z_dim=8, data_scale=2.0, num_shape_tokens=6).eval()
+    for p in [dit.out_proj.weight, dit.z_proj.weight, *dit.token_gates]:
+        torch.nn.init.normal_(p, std=0.1)
+    path = tmp_path_factory.mktemp("onnx") / "velocity_tokens.onnx"
+    export_velocity(dit, str(path), num_points=2048, num_joints=32)
+    return dit, path
+
+
+def _compare_tokens(path, dit, n, j, seed):
+    inputs = _inputs(n, j, seed)
+    inputs["z"] = torch.randn(1, 6, 8, generator=torch.Generator().manual_seed(seed + 10))
+    with torch.no_grad():
+        ref = dit(**inputs).numpy()
+    out = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(None, {k: v.numpy() for k, v in inputs.items()})[0]
+    return np.abs(out - ref).max()
+
+
+def test_token_onnx_matches_torch(exported_tokens):
+    dit, path = exported_tokens
+    assert _compare_tokens(path, dit, 2048, 32, 0) < 1e-3
+
+
+def test_token_onnx_matches_torch_on_other_sizes(exported_tokens):
+    dit, path = exported_tokens
+    assert _compare_tokens(path, dit, 4096, 7, 1) < 1e-3
+    assert _compare_tokens(path, dit, 512, 60, 2) < 1e-3

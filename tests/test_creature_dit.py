@@ -115,3 +115,43 @@ def test_conditioning_stays_bounded_when_its_sources_grow():
         m.time_embedder.mlp[-1].bias.mul_(100.0)
     m(x, t, *_creature())
     assert seen[1] < 2.0 * seen[0]
+
+
+def test_without_tokens_matches_previous_model():
+    torch.manual_seed(0)
+    old = CreatureDiT(hidden_dim=32, num_layers=2, num_heads=4, z_dim=8, data_scale=4.0).eval()
+    torch.manual_seed(0)
+    new = CreatureDiT(hidden_dim=32, num_layers=2, num_heads=4, z_dim=8, data_scale=4.0, num_shape_tokens=0).eval()
+    assert old.state_dict().keys() == new.state_dict().keys()
+    x, t = _x()
+    z = torch.randn(1, 8)
+    assert torch.equal(old(x, t, *_creature(), z=z), new(x, t, *_creature(), z=z))
+
+
+def _token_model():
+    torch.manual_seed(0)
+    m = CreatureDiT(hidden_dim=32, num_layers=2, num_heads=4, z_dim=16, data_scale=4.0, num_shape_tokens=8).eval()
+    torch.nn.init.normal_(m.out_proj.weight, std=0.1)   # zero-initialised: the velocity would be 0 whatever the tokens
+    return m
+
+
+def test_token_model_shapes_and_zero_gate():
+    m, (x, t) = _token_model(), _x()
+    tokens = torch.randn(1, 8, 16)
+    out = m(x, t, *_creature(), z=tokens)
+    assert out.shape == x.shape
+    # zero gates and zero z_proj: an untrained model does not depend on the tokens yet
+    assert torch.equal(out, m(x, t, *_creature(), z=torch.randn_like(tokens)))
+
+
+def test_token_model_reads_the_tokens_once_gates_open():
+    m, (x, t) = _token_model(), _x()
+    for gate in m.token_gates:
+        torch.nn.init.normal_(gate, std=0.5)
+    tokens = torch.randn(1, 8, 16)
+    assert not torch.allclose(m(x, t, *_creature(), z=tokens), m(x, t, *_creature(), z=torch.randn_like(tokens)))
+
+
+def test_token_model_without_code():
+    m, (x, t) = _token_model(), _x()
+    assert torch.isfinite(m(x, t, *_creature(), z=None)).all()
