@@ -37,6 +37,7 @@ def main():
     parser.add_argument("--epoch-samples", type=int, default=None, help="creatures drawn per epoch (default: the dataset size)")
     parser.add_argument("--epochs", type=int, default=None, help="override num_epochs")
     parser.add_argument("--checkpoint-dir", default=None)
+    parser.add_argument("--cache-dir", default=None, help="override data.cache_dir (Kaggle: the dataset copied in)")
     parser.add_argument("--mixed-precision", default=None, help="override mixed_precision (no or bf16)")
     args = parser.parse_args()
     started = time.time()
@@ -46,7 +47,7 @@ def main():
     epochs = args.epochs or t["num_epochs"]
     checkpoint_dir = args.checkpoint_dir or t["checkpoint_dir"]
 
-    dataset = AXLDataset(d["cache_dir"], "train", num_points=d["num_points"], augment=True, max_shards=args.max_shards,
+    dataset = AXLDataset(args.cache_dir or d["cache_dir"], "train", num_points=d["num_points"], augment=True, max_shards=args.max_shards,
                          appendages=d.get("appendages", False), oversample=d.get("oversample", 1.0))
     sampler = WeightedRandomSampler(torch.as_tensor(sampling_weights(dataset.groups, d["animal_ratio"])), num_samples=args.epoch_samples or len(dataset))
     fm = build_flow(cfg)

@@ -47,8 +47,9 @@ class Trainer:
             progress = min(1.0, (step - warmup_steps) / max(1, total_steps - warmup_steps))
             return min_lr_ratio + (1 - min_lr_ratio) * 0.5 * (1 + math.cos(math.pi * progress))
         self.scheduler = torch.optim.lr_scheduler.LambdaLR(self.optimizer, lr_factor)
-        # bf16 autocast keeps fp32 weights and needs no loss scaling
-        self.amp_dtype = torch.bfloat16 if mixed_precision == "bf16" else None
+        # bf16 autocast keeps fp32 weights and needs no loss scaling; fp16 (GPUs without bf16, such as Kaggle's T4) does
+        self.amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(mixed_precision)
+        self.scaler = torch.amp.GradScaler(self.device.type) if mixed_precision == "fp16" else None
         self.checkpoint_dir = checkpoint_dir
         self.skipped_steps = 0
         os.makedirs(checkpoint_dir, exist_ok=True)
@@ -71,13 +72,23 @@ class Trainer:
                     loss = self.fm.compute_loss(pts, jts, x_0=noise)
             # One non-finite step (loss or gradients) would spread NaN through every weight via the optimizer and the EMA
             if torch.isfinite(loss):
-                loss.backward()
+                if self.scaler is not None:
+                    self.scaler.scale(loss).backward()
+                    self.scaler.unscale_(self.optimizer)
+                else:
+                    loss.backward()
                 grad_norm = torch.nn.utils.clip_grad_norm_(self.fm.model.parameters(), max_norm=1.0)
             if not torch.isfinite(loss) or not torch.isfinite(grad_norm):
+                if self.scaler is not None and torch.isfinite(loss):
+                    self.scaler.update()      # overflowing fp16 gradients: lower the scale for the next steps
                 self.skipped_steps += 1
                 self.scheduler.step()
                 continue
-            self.optimizer.step()
+            if self.scaler is not None:
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
+            else:
+                self.optimizer.step()
             self.scheduler.step()
             self.ema.update(self.fm.model)
 
@@ -94,7 +105,8 @@ class Trainer:
             "ema_state": self.ema.state_dict(),
             "optimizer_state": self.optimizer.state_dict(),
             "scheduler_state": self.scheduler.state_dict(),
-            "ema_updates": self.ema.num_updates
+            "ema_updates": self.ema.num_updates,
+            **({"scaler_state": self.scaler.state_dict()} if self.scaler is not None else {})
         }, path)
         return path
 
@@ -106,4 +118,6 @@ class Trainer:
         self.ema.num_updates = state.get("ema_updates", 10 ** 6)  # older checkpoints: past the EMA warmup
         self.optimizer.load_state_dict(state["optimizer_state"])
         self.scheduler.load_state_dict(state["scheduler_state"])
+        if self.scaler is not None and "scaler_state" in state:
+            self.scaler.load_state_dict(state["scaler_state"])
         return state["epoch"]

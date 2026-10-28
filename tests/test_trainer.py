@@ -103,3 +103,30 @@ def test_resume_restores_model_ema_optimizer_and_epoch(tmp_path):
         assert torch.equal(a, b)
     assert second.ema.num_updates == first.ema.num_updates
     assert second.optimizer.state_dict()["state"].keys() == first.optimizer.state_dict()["state"].keys()
+
+
+import pytest
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="fp16 autocast needs CUDA")
+def test_fp16_trains_with_loss_scaling_and_resumes(tmp_path):
+    dataset = CreatureDataset(num_samples_per_family=2, num_points=64, augment=False, cache_dir=None)
+    def make():
+        torch.manual_seed(0)
+        fm = OptimalTransportFlowMatching(PointDiT(point_dim=3, hidden_dim=32, num_layers=2, num_heads=2, num_joints=35))
+        return Trainer(flow_matching=fm, dataset=dataset, batch_size=2, lr=1e-3, checkpoint_dir=str(tmp_path),
+                       device="cuda", mixed_precision="fp16")
+    trainer = make()
+    assert trainer.scaler is not None
+    loss = trainer.train_epoch(epoch=1)
+    assert torch.isfinite(torch.tensor(loss))
+    path = trainer.save_checkpoint(epoch=1)
+    assert "scaler_state" in torch.load(path, weights_only=False)
+    resumed = make()
+    assert resumed.load_checkpoint(path) == 1 and resumed.scaler.get_scale() == trainer.scaler.get_scale()
+
+
+def test_bf16_and_no_keep_no_scaler(tmp_path):
+    dataset = CreatureDataset(num_samples_per_family=2, num_points=64, augment=False, cache_dir=None)
+    fm = OptimalTransportFlowMatching(PointDiT(point_dim=3, hidden_dim=32, num_layers=2, num_heads=2, num_joints=35))
+    assert Trainer(flow_matching=fm, dataset=dataset, batch_size=2, checkpoint_dir=str(tmp_path), device="cpu").scaler is None
