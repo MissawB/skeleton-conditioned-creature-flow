@@ -45,7 +45,8 @@ def main():
     epochs = args.epochs or t["num_epochs"]
     checkpoint_dir = args.checkpoint_dir or t["checkpoint_dir"]
 
-    dataset = AXLDataset(d["cache_dir"], "train", num_points=d["num_points"], augment=True, max_shards=args.max_shards)
+    dataset = AXLDataset(d["cache_dir"], "train", num_points=d["num_points"], augment=True, max_shards=args.max_shards,
+                         appendages=d.get("appendages", False), oversample=d.get("oversample", 1.0))
     sampler = WeightedRandomSampler(torch.as_tensor(sampling_weights(dataset.groups, d["animal_ratio"])), num_samples=args.epoch_samples or len(dataset))
     fm = build_flow(cfg)
     trainer = Trainer(fm, dataset, batch_size=t["batch_size"], lr=t["learning_rate"], weight_decay=t["weight_decay"],
