@@ -68,3 +68,13 @@ def test_oversample_raises_appendage_share(tmp_path):
     # drawing appendage points 4 times as often turns a share a into 4a / (1 + 3a)
     expected = 4 * shares[0] / (1 + 3 * shares[0])
     assert 0 < shares[0] < 0.6 and abs(shares[1] - expected) < 0.06
+
+
+def test_pickled_dataset_reloads_the_annex_instead_of_carrying_it(tmp_path):
+    import pickle
+    ds = AXLDataset(_cache(tmp_path), "train", num_points=64, augment=False, appendages=True)
+    i = list(ds.uuids).index("antenna")
+    joints = ds.deformed(i, _rng(), augment=False)["joints"]
+    copy = pickle.loads(pickle.dumps(ds))
+    assert copy._annex is None                         # DataLoader workers get no copy of the annex arrays
+    assert np.array_equal(copy.deformed(i, _rng(), augment=False)["joints"], joints)

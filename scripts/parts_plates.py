@@ -79,7 +79,7 @@ def main():
         np.random.seed(n)     # the same real clouds as measure_haze
         items[int(i)] = ds[int(i)]
     # Same code clouds as measure_haze: with appendage bones, drawn with the training oversampling
-    clouds = {i: ds.encoder_cloud(i, 2048, np.random.default_rng(n)) if ds._annex is not None else it["points"][::4]
+    clouds = {i: ds.encoder_cloud(i, 2048, np.random.default_rng(n)) if ds._annex_file is not None else it["points"][::4]
               for n, (i, it) in enumerate(items.items())}
     codes = {i: fm.encode(c[None].to(device)) for i, c in clouds.items()}
 

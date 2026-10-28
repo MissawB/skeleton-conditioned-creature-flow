@@ -56,7 +56,7 @@ def _generate(fm, ds, i: int, n: int, num_points: int, other=None):
 
     def code(index, cloud):
         # A model trained on rigs with appendage bones read its code from clouds drawn with the same oversampling
-        if getattr(ds, "_annex", None) is not None:
+        if getattr(ds, "_annex_file", None) is not None:
             cloud = ds.encoder_cloud(int(index), 2048, np.random.default_rng(n))
         else:
             cloud = cloud[::4]

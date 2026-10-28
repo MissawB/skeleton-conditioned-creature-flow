@@ -94,12 +94,12 @@ class AXLDataset(Dataset):
         # are drawn in training clouds so that the new bones have something to dress
         self.oversample = oversample
         self._annex = None
+        self._annex_file = None
         if appendages:
             from scripts.build_appendage_annex import annex_path
-            with np.load(annex_path(cache_dir, split)) as annex:
-                self._annex = {key: annex[key] for key in annex.files}
-            if not np.array_equal(self._annex["uuids"], self.uuids):
-                raise ValueError(f"{annex_path(cache_dir, split)} was built for other creatures than this split: rebuild it")
+            self._annex_file = str(annex_path(cache_dir, split))
+            if not np.array_equal(self._appendages()["uuids"], self.uuids):
+                raise ValueError(f"{self._annex_file} was built for other creatures than this split: rebuild it")
 
     def __len__(self) -> int:
         return len(self._index)
@@ -109,7 +109,14 @@ class AXLDataset(Dataset):
         state = self.__dict__.copy()
         state["_arrays"] = {}
         state.pop("_names", None)
+        state["_annex"] = None      # 400 MB for the train split: each worker reads it again from disk
         return state
+
+    def _appendages(self):
+        if self._annex is None and self._annex_file is not None:
+            with np.load(self._annex_file) as annex:
+                self._annex = {key: annex[key] for key in annex.files}
+        return self._annex
 
     def joint_names(self, i: int) -> list:
         """Joint names of creature i (read from its shard on demand; only reports need them)."""
@@ -147,8 +154,8 @@ class AXLDataset(Dataset):
         presence = np.ones(len(joints), np.float32)
         area, keep = np.ones(len(points)), np.ones(len(points), bool)
         appendage = np.zeros(len(points), bool)
-        if self._annex is not None:
-            a = self._annex
+        if self._annex_file is not None:
+            a = self._appendages()
             j0a, j1a = a["joint_offsets"][i], a["joint_offsets"][i + 1]
             p0a, p1a = a["point_offsets"][i], a["point_offsets"][i + 1]
             joints = np.concatenate([joints, a["joints"][j0a:j1a]])

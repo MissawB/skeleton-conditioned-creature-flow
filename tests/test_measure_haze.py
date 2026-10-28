@@ -74,7 +74,7 @@ def test_generate_uses_extended_rig_and_encoder_cloud():
     marker = torch.full((2048, 3), 0.25)
 
     class FakeDs:
-        _annex = {"present": True}
+        _annex_file = "annex.npz"
         def __getitem__(self, i):
             return item
         def encoder_cloud(self, i, n, rng):
