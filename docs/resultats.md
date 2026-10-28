@@ -393,3 +393,34 @@ But (spec `docs/superpowers/specs/2026-10-27-modele-corps-parties-design.md`) : 
 
 ![Jetons, parents](axl/plate_parts_trial_parents.png)
 ![Jetons, mélange](axl/plate_parts_trial_mix.png)
+
+## Os pour les appendices : essai court (appendage_trial)
+
+But (spec `docs/superpowers/specs/2026-10-28-os-appendices-design.md`) : donner des os aux parties qui n'en ont pas, puisque le modèle habille bien les os.
+- **Extraction** : les points à plus de 0.25 du rig forment des régions connexes. Chacune reçoit une branche qui suit son axe (centroïdes de niveaux de distance géodésique, scission aux embranchements, au plus 48 os par créature).
+- **Annexe** : les os sont stockés à côté du cache (400 Mo pour l'entraînement, 14 min sur 8 cœurs ; 9 os ajoutés en médiane, aucun pour 34 % des créatures).
+- **Effet sur le squelette** : la part des points à plus de 0.25 du squelette passe de 22.6 % à 1.8 % (évaluation) et de 18.1 % à 2.3 % (validation) ; voir `docs/axl/plate_appendage_rigs.png`.
+- **Entraînement** : architecture `axl_v4` inchangée (code de 64 nombres), points d'appendice tirés 4 fois plus souvent, recalcul au-delà de 80 articulations (les rigs étendus montent à 147). 6 époques de 20 000 créatures en 100 min, arrêtées par le budget avant la 7e.
+
+Les points perdus sont mesurés par rapport au **squelette d'origine**, contre le même nuage réel uniforme que les autres modèles. Le code z est calculé sur un nuage tiré avec le même sur-tirage.
+
+| | perdus loin (éval / val) | perdus en tout (éval / val) | générés à plus de 0.05 (éval) | sensibilité au squelette |
+|---|---|---|---|---|
+| `axl_v4` (4 h 15) | 52.1 % / 47.9 % | 30.6 % / 25.5 % | 34.7 % | 0.19 |
+| base_2h | 57.2 % / 51.8 % | 33.7 % / 28.2 % | 40.8 % | 0.21 |
+| jetons (2 h) | 47.1 % / 44.1 % | 30.6 % / 25.5 % | 35.3 % | 0.07 |
+| **os d'appendice (2 h)** | **35.5 % / 34.4 %** | 34.3 % / 29.8 % | **33.2 %** | **0.57** (rigs étendus) |
+
+**Lecture** :
+- **Le critère passe nettement** : 21.7 points de mieux que la base sur l'évaluation, 17.4 sur la validation (10 exigés sur les deux). Le flou baisse aussi (33.2 %, mieux que `axl_v4` complet).
+- **Le squelette redevient décisif** : sensibilité 0.57. En génération sans code (squelette seul), la couverture passe de 69.5 % à 90.5 % et le 1-NNA de 33 % à 11.5 %.
+- **Le prix** : les points perdus au total montent un peu (34.3 % contre 33.7 %). Le sur-tirage déplace des points vers les appendices, et les corps paraissent plus clairsemés.
+- **Planche des parents** (`docs/axl/plate_appendage_trial_parents.png`) :
+  - la longue queue fine de 054774fa apparaît ;
+  - les ailes de l'insecte et de la chauve-souris sont nettes ;
+  - la tête du robot devient une masse dense au sommet, encore arrondie ;
+  - les deux antennes de l'insecte se fondent en une seule pointe.
+- **Planche de mélange** (`docs/axl/plate_appendage_trial_mix.png`) : pas de débris ni de superposition. Mais le squelette du parent dominant fixe maintenant l'essentiel de la forme : le mélange des codes compte peu, et la créature bascule d'un parent à l'autre à 50 %. Fondre deux squelettes relève de l'étape des chimères.
+
+![Os d'appendice, parents](axl/plate_appendage_trial_parents.png)
+![Os d'appendice, mélange](axl/plate_appendage_trial_mix.png)
