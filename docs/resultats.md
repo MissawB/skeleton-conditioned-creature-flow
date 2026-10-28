@@ -369,3 +369,27 @@ Mesures sur les 60 créatures d'évaluation (8192 points, z encodé) :
 **Conséquence** : le flou doit se corriger dans le générateur, ce qui est le plan B de la spec (voisinage local dans le réseau, entraînement qui insiste sur la fin de la trajectoire). Le nettoyeur reste disponible en finition (`checkpoints/cleaner_trial`, export ONNX testé).
 
 ![Nettoyeur, essai court](axl/plate_cleaner_trial.png)
+
+## Modèle à jetons de forme : essai court (parts_trial)
+
+But (spec `docs/superpowers/specs/2026-10-27-modele-corps-parties-design.md`) : garder les parties sans os (ailes, antennes, coins d'une tête cubique), que le code de 64 nombres efface.
+- **Changement** : le code z unique, calculé sur 512 points, est remplacé par 32 jetons de 128 nombres, lus sur 2048 points par un encodeur à requêtes apprises. Le générateur les consulte à chaque couche par une attention croisée, et la perte pèse jusqu'à deux fois plus les points loin du squelette.
+- **Taille** : 14.4 M de paramètres, contre 10.8 M.
+- **Comparaison à budget égal** : une base `axl_v4` réentraînée pendant la même durée (base_2h : 8 × 20 000 créatures, 106 min ; jetons : 7 × 20 000, 108 min).
+
+« Perdu » = aucun point généré à moins de 0.03 du point réel ; « loin » = à plus de 0.25 du squelette. Les taux portent sur tous les points réels mis ensemble, comme l'état des lieux.
+
+| | perdus loin (éval / val) | perdus en tout (éval / val) | générés à plus de 0.05 (éval) | sensibilité au squelette |
+|---|---|---|---|---|
+| `axl_v4` (10 époques, 4 h 15) | 52.1 % / 47.9 % | 30.6 % / 25.5 % | 34.7 % | 0.19 |
+| base_2h | 57.2 % / 51.8 % | 33.7 % / 28.2 % | 40.8 % | 0.21 |
+| jetons, parts_trial | **47.1 % / 44.1 %** | 30.6 % / 25.5 % | 35.3 % | **0.07** |
+
+**Lecture** :
+- La règle d'arrêt tôt (au moins 10 points de mieux que la base sur l'évaluation) passe **de justesse** : 10.1 points. Sur la validation, le gain n'est que de 7.7 points.
+- Les jetons rapprochent un modèle de 2 h de `axl_v4` complet (4 h 15) ; ils ne le dépassent pas nettement.
+- **Le squelette est presque ignoré** : la sensibilité tombe à 0.07, sous le garde-fou de 0.19. Les jetons décrivent tout, y compris ce que le squelette devrait fixer.
+- **Planches** : la planche des parents (`docs/axl/plate_parts_trial_parents.png`) est presque identique à celle de la base (`docs/axl/plate_base2h_parents.png`). L'insecte garde ses ailes dans les deux, mais toujours pas ses antennes, et la tête du robot reste ronde. La planche de mélange (`docs/axl/plate_parts_trial_mix.png`) montre des fondus continus, sans débris ni morceaux flottants, mais flous et peu typés.
+
+![Jetons, parents](axl/plate_parts_trial_parents.png)
+![Jetons, mélange](axl/plate_parts_trial_mix.png)
