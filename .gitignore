@@ -12,3 +12,6 @@ docs/axl/audit_index.json
 bench/webgpu/*.onnx
 bench/webgpu/*.onnx.data
 bench/webgpu/sample.json
+
+# Kaggle datasets and kernel folders prepared by scripts/kaggle_job.py
+build/
