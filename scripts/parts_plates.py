@@ -71,13 +71,17 @@ def main():
         cfg = yaml.safe_load(f)
     torch.manual_seed(0)
     fm = load_flow(cfg, args.checkpoint, device)
-    ds = AXLDataset(cfg["data"]["cache_dir"], "test", num_points=DENSE, augment=False)
+    ds = AXLDataset(cfg["data"]["cache_dir"], "test", num_points=DENSE, augment=False,
+                    appendages=cfg["data"].get("appendages", False), oversample=cfg["data"].get("oversample", 1.0))
     evaluation = select_creatures(ds, NUM_CREATURES, 0)
     items = {}
     for n, i in enumerate(evaluation):
         np.random.seed(n)     # the same real clouds as measure_haze
         items[int(i)] = ds[int(i)]
-    codes = {i: fm.encode(it["points"][::4][None].to(device)) for i, it in items.items()}
+    # Same code clouds as measure_haze: with appendage bones, drawn with the training oversampling
+    clouds = {i: ds.encoder_cloud(i, 2048, np.random.default_rng(n)) if ds._annex is not None else it["points"][::4]
+              for n, (i, it) in enumerate(items.items())}
+    codes = {i: fm.encode(c[None].to(device)) for i, c in clouds.items()}
 
     def generate(i, z, seed):
         b = collate_skeletons([items[i]])

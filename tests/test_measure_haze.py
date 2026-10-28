@@ -64,3 +64,32 @@ def test_pooled_lost_weights_creatures_by_far_points():
             {"lost": 0.0, "lost_far": float("nan"), "far_share": 0.0}]
     p = pooled_lost(rows)
     assert abs(p["lost"] - 0.2) < 1e-9 and abs(p["lost_far"] - 0.25) < 1e-9
+
+
+def test_generate_uses_extended_rig_and_encoder_cloud():
+    from scripts import measure_haze
+    joints = torch.tensor([[0., 0, 0], [0., 0.5, 0], [0.3, 0.5, 0]])      # third joint: an added appendage bone
+    item = {"points": plane(64), "joints": joints, "parents": torch.tensor([-1, 0, 1]), "presence": torch.ones(3),
+            "group": torch.tensor(0), "uuid": "x"}
+    marker = torch.full((2048, 3), 0.25)
+
+    class FakeDs:
+        _annex = {"present": True}
+        def __getitem__(self, i):
+            return item
+        def encoder_cloud(self, i, n, rng):
+            return marker[:n]
+
+    class FakeFlow:
+        def encode(self, pts):
+            self.encoded = pts
+            return torch.zeros(1, 4)
+        def sample(self, joints, parents, presence, mask, z=None, num_points=0, generator=None):
+            self.joints = joints
+            return [], torch.zeros(1, num_points, 3)
+
+    fm = FakeFlow()
+    real, gen = measure_haze._generate(fm, FakeDs(), 0, 0, 128)
+    assert torch.equal(fm.encoded[0].cpu(), marker)                  # z read from the oversampled cloud
+    assert fm.joints.shape[1] == 3                                    # generated on the extended rig
+    assert torch.equal(real, item["points"])                          # measured against the uniform real cloud

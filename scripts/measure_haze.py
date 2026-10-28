@@ -53,10 +53,18 @@ def _generate(fm, ds, i: int, n: int, num_points: int, other=None):
     np.random.seed(n)
     item = ds[int(i)]
     real = item["points"]
-    z = fm.encode(real[::4][None].to(_device))
+
+    def code(index, cloud):
+        # A model trained on rigs with appendage bones read its code from clouds drawn with the same oversampling
+        if getattr(ds, "_annex", None) is not None:
+            cloud = ds.encoder_cloud(int(index), 2048, np.random.default_rng(n))
+        else:
+            cloud = cloud[::4]
+        return fm.encode(cloud[None].to(_device))
+    z = code(i, real)
     if other is not None:
         np.random.seed(n)
-        z = 0.5 * (z + fm.encode(ds[int(other)]["points"][::4][None].to(_device)))
+        z = 0.5 * (z + code(other, ds[int(other)]["points"]))
     b = collate_skeletons([item])
     args = [b[k].to(_device) for k in ("joints", "parents", "presence", "joint_mask")]
     g = torch.Generator(device=_device).manual_seed(n)
@@ -71,7 +79,8 @@ def generate(args):
         cfg = yaml.safe_load(f)
     torch.manual_seed(0)
     fm = load_flow(cfg, args.checkpoint, _device)
-    ds = AXLDataset(cfg["data"]["cache_dir"], "test", num_points=DENSE, augment=False)
+    ds = AXLDataset(cfg["data"]["cache_dir"], "test", num_points=DENSE, augment=False,
+                    appendages=cfg["data"].get("appendages", False), oversample=cfg["data"].get("oversample", 1.0))
     evaluation = select_creatures(ds, NUM_CREATURES, 0)
     if args.set == "eval":
         jobs = [(i, None) for i in evaluation]
