@@ -20,7 +20,8 @@ def build_flow(cfg: dict) -> CreatureFlowMatching:
     m, t = cfg["model"], cfg["training"]
     tokens = m.get("num_shape_tokens", 0)
     dit = CreatureDiT(hidden_dim=m["hidden_dim"], num_layers=m["num_layers"], num_heads=m["num_heads"],
-                      z_dim=m["z_dim"], data_scale=m["data_scale"], num_shape_tokens=tokens)
+                      z_dim=m["z_dim"], data_scale=m["data_scale"], num_shape_tokens=tokens,
+                      checkpoint_above_joints=m.get("checkpoint_above_joints", 128))
     encoder = (ShapeTokenEncoder(num_tokens=tokens, token_dim=m["z_dim"], num_points=m.get("encoder_points", 2048))
                if tokens else ShapeEncoder(z_dim=m["z_dim"]))
     return CreatureFlowMatching(dit, encoder, kl_weight=t["kl_weight"],

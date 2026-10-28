@@ -12,6 +12,7 @@ model:
   num_layers: 6
   num_heads: 8
   z_dim: 64
+  checkpoint_above_joints: 80   # extended rigs reach 147 joints: 100-128 joints without recompute ran out of memory
   data_scale: 3.5            # measured: augmented creatures have std 0.288, so std * 3.5 ~ 1 like the noise
 
 training:

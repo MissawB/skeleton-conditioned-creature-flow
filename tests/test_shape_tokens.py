@@ -35,3 +35,10 @@ def test_token_flow_trains_one_step():
     loss.backward()
     assert torch.isfinite(loss) and fm.model.shape_encoder.queries.grad is not None
     assert fm.encode(tiny_batch()["points"]).shape == (2, 8, 16)
+
+
+def test_build_flow_reads_the_checkpointing_threshold():
+    cfg = tiny_cfg(0)
+    assert build_flow(cfg).model.dit.checkpoint_above_joints == 128
+    cfg["model"]["checkpoint_above_joints"] = 80
+    assert build_flow(cfg).model.dit.checkpoint_above_joints == 80
