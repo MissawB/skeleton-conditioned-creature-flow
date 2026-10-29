@@ -71,3 +71,49 @@ def test_deterministic_shape_code_is_the_encoder_mean(tmp_path):
     mu = fm.model.shape_encoder(batch["points"] * fm.model.data_scale)[0]
     assert torch.allclose(seen[0], mu, atol=1e-6)
     assert fm.last_stats["kl"] == 0.0
+
+
+def _bone_batch(points):
+    B = points.shape[0]
+    return {"points": points, "joints": torch.tensor([[[0., -0.5, 0], [0., 0.5, 0], [0., 0, 0]]]).expand(B, -1, -1).clone(),
+            "parents": torch.tensor([[-1, 0, -2]]).expand(B, -1).clone(), "presence": torch.ones(B, 3),
+            "joint_mask": torch.tensor([[True, True, False]]).expand(B, -1).clone()}
+
+
+def test_point_weights_grow_away_from_bones():
+    from models.creature_flow import point_weights
+    b = _bone_batch(torch.tensor([[[0., 0, 0], [0.5, 0, 0]]]))
+    w = point_weights(b["points"], b["joints"], b["parents"], b["joint_mask"], far_weight=2.0, normalize=False)
+    assert torch.allclose(w, torch.tensor([[1.0, 3.0]]))
+    wn = point_weights(b["points"], b["joints"], b["parents"], b["joint_mask"], far_weight=2.0)
+    assert torch.allclose(wn.mean(dim=1), torch.ones(1))
+
+
+def _weighted_flow(far_weight=None):
+    torch.manual_seed(0)
+    dit = CreatureDiT(hidden_dim=32, num_layers=2, num_heads=4, z_dim=8, data_scale=3.5)
+    kwargs = {} if far_weight is None else {"far_weight": far_weight}
+    return CreatureFlowMatching(dit, ShapeEncoder(z_dim=8), z_drop_prob=0.0, ot_iters=5, stochastic_z=False, **kwargs)
+
+
+def _loss(fm, batch):
+    torch.manual_seed(1)
+    return fm.loss_from_batch(batch)
+
+
+def test_far_weight_zero_keeps_loss():
+    b = _bone_batch(torch.rand(2, 64, 3) - 0.5)
+    assert torch.equal(_loss(_weighted_flow(), b), _loss(_weighted_flow(0.0), b))
+
+
+def test_far_weight_changes_nothing_when_every_point_is_on_the_bones():
+    pts = torch.zeros(2, 64, 3)
+    pts[..., 1] = torch.linspace(-0.5, 0.5, 64)
+    b = _bone_batch(pts)
+    assert torch.allclose(_loss(_weighted_flow(0.0), b), _loss(_weighted_flow(3.0), b), atol=1e-6)
+
+
+def test_far_weight_raises_the_loss_share_of_far_points():
+    pts = torch.rand(2, 64, 3) - 0.5
+    b = _bone_batch(pts)
+    assert not torch.allclose(_loss(_weighted_flow(0.0), b), _loss(_weighted_flow(3.0), b))

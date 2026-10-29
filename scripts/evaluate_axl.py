@@ -70,7 +70,8 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     n_points = cfg["data"]["num_points"]
     fm = load_flow(cfg, args.checkpoint, device)
-    ds = AXLDataset(cfg["data"]["cache_dir"], "test", num_points=n_points, augment=False)
+    ds = AXLDataset(cfg["data"]["cache_dir"], "test", num_points=n_points, augment=False,
+                    appendages=cfg["data"].get("appendages", False), oversample=cfg["data"].get("oversample", 1.0))
     rng = np.random.default_rng(0)
     np.random.seed(0)
 

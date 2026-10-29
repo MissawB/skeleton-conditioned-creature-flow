@@ -15,7 +15,7 @@ MIN_PRESENCE = 1e-4
 class CreatureDiT(nn.Module):
     def __init__(self, hidden_dim: int = 256, num_layers: int = 6, num_heads: int = 8, z_dim: int = 64,
                  spatial_distance_scale: Optional[float] = None, data_scale: float = 1.0, skeleton_layers: int = 2,
-                 checkpoint_above_joints: int = 128):
+                 checkpoint_above_joints: int = 128, num_shape_tokens: int = 0):
         super().__init__()
         # Points and joints arrive multiplied by data_scale (done by the flow); the default bias keeps the
         # quadruped model's per-head reach in data units
@@ -40,6 +40,14 @@ class CreatureDiT(nn.Module):
         for head in self.pos_heads:
             nn.init.zeros_(head.weight)
             nn.init.zeros_(head.bias)
+        # Shape tokens (z of shape (B, K, z_dim)): after each block the points read them by cross-attention, through a
+        # gate that starts closed. With none, the model and its state dict are exactly the single-code one (axl_v4)
+        self.num_shape_tokens = num_shape_tokens
+        if num_shape_tokens > 0:
+            self.token_kv = nn.Linear(z_dim, hidden_dim)
+            self.token_norms = nn.ModuleList([nn.LayerNorm(hidden_dim) for _ in range(num_layers)])
+            self.token_attn = nn.ModuleList([nn.MultiheadAttention(hidden_dim, num_heads, batch_first=True) for _ in range(num_layers)])
+            self.token_gates = nn.ParameterList([nn.Parameter(torch.zeros(hidden_dim)) for _ in range(num_layers)])
         self.final_norm = nn.LayerNorm(hidden_dim)
         self.out_proj = nn.Linear(hidden_dim, 3)
         nn.init.zeros_(self.out_proj.weight)
@@ -64,8 +72,13 @@ class CreatureDiT(nn.Module):
             bias_weight = keep.view(-1, 1, 1, 1)
             # A dropped skeleton keeps only its padding mask: presence and positions must not leak
             key_bias = torch.where(cond_mask[:, None], key_bias, torch.where(active, torch.zeros_like(key_bias), key_bias))
+        B = joints.shape[0]
         if z is None:
-            z = joints.new_zeros(joints.shape[0], self.z_dim)
+            z = joints.new_zeros(B, self.num_shape_tokens, self.z_dim) if self.num_shape_tokens else joints.new_zeros(B, self.z_dim)
+        token_mem = None
+        if self.num_shape_tokens:
+            token_mem = self.token_kv(z)
+            z = z.mean(dim=1)
         cond = self.cond_norm(self.time_embedder(t) + skeleton_global + self.z_proj(z))
         key_bias = key_bias[:, None, None, :]
 
@@ -73,10 +86,13 @@ class CreatureDiT(nn.Module):
         pos = x_t
         remaining = (1.0 - t).view(-1, 1, 1)
         recompute = self.uses_checkpointing(joints.shape[1])
-        for block, pos_head in zip(self.blocks, self.pos_heads):
+        for i, (block, pos_head) in enumerate(zip(self.blocks, self.pos_heads)):
             if recompute:
                 h = checkpoint(block, h, cond, joint_mem, pos, joints, bias_weight, key_bias, use_reentrant=False)
             else:
                 h = block(h, cond, joint_mem, pts_pos=pos, joint_pos=joints, bias_weight=bias_weight, key_bias=key_bias)
+            if token_mem is not None:
+                read = self.token_attn[i](self.token_norms[i](h), token_mem, token_mem, need_weights=False)[0]
+                h = h + self.token_gates[i] * read
             pos = x_t + remaining * pos_head(h)
         return self.out_proj(self.final_norm(h))

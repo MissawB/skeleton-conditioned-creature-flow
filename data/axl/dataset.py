@@ -60,7 +60,7 @@ class AXLDataset(Dataset):
 
     def __init__(self, cache_dir: str, split: str, num_points: int = 2048, augment: bool = True,
                  augment_cfg: Optional[AugmentConfig] = None, seed: int = 0, max_shards: Optional[int] = None,
-                 max_joint_reach: Optional[float] = 1.5):
+                 max_joint_reach: Optional[float] = 1.5, appendages: bool = False, oversample: float = 1.0):
         super().__init__()
         self.num_points = num_points
         self.augment = augment
@@ -90,6 +90,15 @@ class AXLDataset(Dataset):
         self.uuids = np.array(uuids)[keep]
         self.groups = np.array(groups)[keep]
         self.joint_reach = reach[keep]
+        # Joints added along the appendages (scripts/build_appendage_annex.py), and how much more often their points
+        # are drawn in training clouds so that the new bones have something to dress
+        self.oversample = oversample
+        self._annex = None
+        self._annex_file = None
+        if appendages:
+            from scripts.build_appendage_annex import annex_path
+            self._annex_file = str(annex_path(cache_dir, split))
+            self._check_annex()
 
     def __len__(self) -> int:
         return len(self._index)
@@ -99,7 +108,27 @@ class AXLDataset(Dataset):
         state = self.__dict__.copy()
         state["_arrays"] = {}
         state.pop("_names", None)
+        state["_annex"] = None      # 400 MB for the train split: each worker reads it again from disk
         return state
+
+    def _check_annex(self):
+        """The annex must describe this split's creatures with the cache's own point and joint counts."""
+        with np.load(self._annex_file) as annex:
+            if "base_points" not in annex.files:
+                raise ValueError(f"{self._annex_file} predates the layout check: rebuild it (scripts/build_appendage_annex.py)")
+            uuids, base_points, base_joints = annex["uuids"], annex["base_points"], annex["base_joints"]
+        if not np.array_equal(uuids, self.uuids):
+            raise ValueError(f"{self._annex_file} was built for other creatures than this split: rebuild it")
+        points = np.array([np.diff(self._meta[s]["point_offsets"][k:k + 2])[0] for s, k in self._index])
+        joints = np.array([np.diff(self._meta[s]["joint_offsets"][k:k + 2])[0] for s, k in self._index])
+        if not (np.array_equal(base_points, points) and np.array_equal(base_joints, joints)):
+            raise ValueError(f"{self._annex_file} was built on another cache layout (point or joint counts differ): rebuild it")
+
+    def _appendages(self):
+        if self._annex is None and self._annex_file is not None:
+            with np.load(self._annex_file) as annex:
+                self._annex = {key: annex[key] for key in annex.files}
+        return self._annex
 
     def joint_names(self, i: int) -> list:
         """Joint names of creature i (read from its shard on demand; only reports need them)."""
@@ -136,11 +165,25 @@ class AXLDataset(Dataset):
         parents = meta["parents"][j0:j1].astype(np.int64)
         presence = np.ones(len(joints), np.float32)
         area, keep = np.ones(len(points)), np.ones(len(points), bool)
+        appendage = np.zeros(len(points), bool)
+        if self._annex_file is not None:
+            a = self._appendages()
+            j0a, j1a = a["joint_offsets"][i], a["joint_offsets"][i + 1]
+            p0a, p1a = a["point_offsets"][i], a["point_offsets"][i + 1]
+            joints = np.concatenate([joints, a["joints"][j0a:j1a]])
+            parents = np.concatenate([parents, a["parents"][j0a:j1a]])
+            presence = np.ones(len(joints), np.float32)
+            moved, owner = a["point_index"][p0a:p1a], a["point_joint"][p0a:p1a]
+            appendage[moved] = True
         rest_joints, applied = joints, None
 
         if self.augment if augment is None else augment:
-            skin_idx = np.asarray(arrays["skin_idx"][p0:p1])
+            skin_idx = np.asarray(arrays["skin_idx"][p0:p1]).astype(np.int64)
             skin_w = np.asarray(arrays["skin_w"][p0:p1], dtype=np.float32)
+            if appendage.any():
+                # A point of an appendage follows its new bone rigidly
+                skin_idx[moved], skin_w[moved] = 0, 0.0
+                skin_idx[moved, 0], skin_w[moved, 0] = owner, 1.0
             skin_w /= np.maximum(skin_w.sum(1, keepdims=True), 1e-6)
             params = random_params(parents, rng, self.augment_cfg)
             kept = keep_mask(points, skin_idx, skin_w, joints, parents, params.presence)
@@ -149,14 +192,23 @@ class AXLDataset(Dataset):
                 keep, presence, applied = kept, params.presence.astype(np.float32), params
         # rest_joints and params let other points of the same creature (dense heads) follow the same deformation
         return {"points": points, "area": area, "keep": keep, "joints": joints, "parents": parents, "presence": presence,
-                "rest_joints": rest_joints, "params": applied}
+                "rest_joints": rest_joints, "params": applied, "appendage": appendage}
+
+    def _area(self, raw: dict) -> np.ndarray:
+        return raw["area"] * np.where(raw["appendage"], self.oversample, 1.0)
+
+    def encoder_cloud(self, i: int, num_points: int, rng: np.random.Generator) -> torch.Tensor:
+        """Rest-pose cloud drawn with the training oversampling of the appendages: what the shape code reads at evaluation."""
+        raw = self.deformed(i, rng, augment=False)
+        return torch.from_numpy(np.ascontiguousarray(resample(raw["points"], self._area(raw), raw["keep"], num_points, rng),
+                                                     dtype=np.float32))
 
     def __getitem__(self, i: int) -> dict:
         rng = np.random.default_rng(np.random.randint(2 ** 31))
         raw = self.deformed(i, rng)
         points, joints, parents, presence = raw["points"], raw["joints"], raw["parents"], raw["presence"]
         if self.augment:
-            points = resample(points, raw["area"], raw["keep"], self.num_points, rng)
+            points = resample(points, self._area(raw), raw["keep"], self.num_points, rng)
         else:
             points = points[rng.choice(len(points), self.num_points, replace=self.num_points > len(points))]
 
