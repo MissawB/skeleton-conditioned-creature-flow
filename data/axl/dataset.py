@@ -98,8 +98,7 @@ class AXLDataset(Dataset):
         if appendages:
             from scripts.build_appendage_annex import annex_path
             self._annex_file = str(annex_path(cache_dir, split))
-            if not np.array_equal(self._appendages()["uuids"], self.uuids):
-                raise ValueError(f"{self._annex_file} was built for other creatures than this split: rebuild it")
+            self._check_annex()
 
     def __len__(self) -> int:
         return len(self._index)
@@ -111,6 +110,19 @@ class AXLDataset(Dataset):
         state.pop("_names", None)
         state["_annex"] = None      # 400 MB for the train split: each worker reads it again from disk
         return state
+
+    def _check_annex(self):
+        """The annex must describe this split's creatures with the cache's own point and joint counts."""
+        with np.load(self._annex_file) as annex:
+            if "base_points" not in annex.files:
+                raise ValueError(f"{self._annex_file} predates the layout check: rebuild it (scripts/build_appendage_annex.py)")
+            uuids, base_points, base_joints = annex["uuids"], annex["base_points"], annex["base_joints"]
+        if not np.array_equal(uuids, self.uuids):
+            raise ValueError(f"{self._annex_file} was built for other creatures than this split: rebuild it")
+        points = np.array([np.diff(self._meta[s]["point_offsets"][k:k + 2])[0] for s, k in self._index])
+        joints = np.array([np.diff(self._meta[s]["joint_offsets"][k:k + 2])[0] for s, k in self._index])
+        if not (np.array_equal(base_points, points) and np.array_equal(base_joints, joints)):
+            raise ValueError(f"{self._annex_file} was built on another cache layout (point or joint counts differ): rebuild it")
 
     def _appendages(self):
         if self._annex is None and self._annex_file is not None:

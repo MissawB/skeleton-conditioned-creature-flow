@@ -30,7 +30,8 @@ def _extend(args):
     out = extend_rig(raw["points"], raw["joints"], raw["parents"], **kwargs)
     n = len(raw["joints"])
     changed = np.where(out["point_joint"] >= 0)[0]
-    return out["joints"][n:].astype(np.float32), out["parents"][n:].astype(np.int64), changed, out["point_joint"][changed]
+    return (out["joints"][n:].astype(np.float32), out["parents"][n:].astype(np.int64), changed, out["point_joint"][changed],
+            len(raw["points"]), n)
 
 def build_annex(cache_dir: str, split: str, workers: int = 1, max_shards=None, **kwargs) -> Path:
     from data.axl.dataset import AXLDataset
@@ -43,7 +44,9 @@ def build_annex(cache_dir: str, split: str, workers: int = 1, max_shards=None, *
         _init(cache_dir, split, max_shards)
         rows = [_extend(j) for j in jobs]
     path = annex_path(cache_dir, split)
+    # The point and joint counts each row was built on: a cache rebuilt with the same uuids but another layout is caught
     np.savez(path, uuids=uuids,
+             base_points=np.array([r[4] for r in rows], np.int64), base_joints=np.array([r[5] for r in rows], np.int64),
              joint_offsets=np.concatenate([[0], np.cumsum([len(r[0]) for r in rows])]).astype(np.int64),
              joints=np.concatenate([r[0] for r in rows]) if rows else np.zeros((0, 3), np.float32),
              parents=np.concatenate([r[1] for r in rows]) if rows else np.zeros(0, np.int64),

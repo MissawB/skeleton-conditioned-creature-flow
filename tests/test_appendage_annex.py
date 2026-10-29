@@ -78,3 +78,38 @@ def test_pickled_dataset_reloads_the_annex_instead_of_carrying_it(tmp_path):
     copy = pickle.loads(pickle.dumps(ds))
     assert copy._annex is None                         # DataLoader workers get no copy of the annex arrays
     assert np.array_equal(copy.deformed(i, _rng(), augment=False)["joints"], joints)
+
+
+def test_annex_must_match_the_cache_layout(tmp_path):
+    # Same uuids but a cache rebuilt with another point count: the stored point indices no longer apply
+    cache = _cache(tmp_path)
+    path = annex_path(cache, "train")
+    data = dict(np.load(path))
+    data["base_points"] = data["base_points"] + 1
+    np.savez(path, **data)
+    with pytest.raises(ValueError):
+        AXLDataset(cache, "train", appendages=True)
+    del data["base_points"], data["base_joints"]          # an annex written before the check: rebuild asked
+    np.savez(path, **data)
+    with pytest.raises(ValueError):
+        AXLDataset(cache, "train", appendages=True)
+
+
+def test_absent_appendage_joint_masks_its_branch(tmp_path, monkeypatch):
+    from data.axl import dataset as dataset_module
+    from data.axl.augment import DeformParams
+    ds = AXLDataset(_cache(tmp_path), "train", num_points=256, augment=True, appendages=True)
+    i = list(ds.uuids).index("antenna")
+    base = 2                                               # the stick rig: root and top, then the added joints
+
+    def without_appendages(parents, rng, cfg):
+        params = DeformParams.identity(len(parents))
+        params.presence[base:] = 0
+        return params
+
+    monkeypatch.setattr(dataset_module, "random_params", without_appendages)
+    raw = ds.deformed(i, _rng())
+    assert raw["appendage"].any() and not raw["keep"][raw["appendage"]].any()
+    # the bone leading to a removed child goes with it (keep_mask), so only the body away from the antenna root must stay
+    body = ~raw["appendage"] & (raw["points"][:, 1] < 0.25)
+    assert body.sum() > 100 and raw["keep"][body].all() and (raw["presence"][base:] == 0).all()
