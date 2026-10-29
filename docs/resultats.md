@@ -424,3 +424,23 @@ Les points perdus sont mesurés par rapport au **squelette d'origine**, contre l
 
 ![Os d'appendice, parents](axl/plate_appendage_trial_parents.png)
 ![Os d'appendice, mélange](axl/plate_appendage_trial_mix.png)
+
+## Os d'appendice à l'inférence : d'où ils viennent, et sans eux
+
+**Décision** : l'utilisateur ne dessine jamais d'os.
+- Une créature de la bibliothèque arrive avec son rig étendu, calculé à l'avance depuis son vrai nuage (annexe `<split>_appendages.npz`).
+- Dans une chimère, les os d'appendice entrent dans la fusion des squelettes comme les autres os.
+- Une retouche future déplace ou étire des os, ou greffe une branche copiée sur une autre créature.
+- Pas de modèle qui prédirait les os d'appendice : il ne servirait que pour des squelettes dessinés de zéro.
+
+**Mesure** (`scripts/measure_haze.py generate --skeleton original`) : le modèle `kaggle_s2` (époque 58, rigs étendus) reçoit le seul rig d'origine. Le code z lit le même nuage sur-tiré. 60 créatures par ensemble.
+
+| `kaggle_s2` époque 58 | perdus loin (éval / val) | générés à plus de 0.05 (éval / val) |
+|---|---|---|
+| rig étendu | 26.1 % / 28.9 % | 22.3 % / 15.7 % |
+| rig d'origine seul | 62.0 % / 61.7 % | 36.9 % / 26.9 % |
+
+**Lecture** :
+- Sans ses os d'appendice, le modèle fait pire que les modèles entraînés sans eux (`axl_v4` : 52.1 %, base_2h : 57.2 %). Il compte sur ces os pour placer les parties fines.
+- La fusion des chimères ne doit donc jamais perdre un os d'appendice en route.
+- Remède possible si la fusion s'avère fragile : retirer au hasard des os d'appendice à l'entraînement, comme `z_drop_prob` pour le code.

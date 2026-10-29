@@ -47,8 +47,11 @@ def pooled_lost(rows: list) -> dict:
     return {"lost": float(np.mean([r["lost"] for r in rows])),
             "lost_far": float((lost_far * far).sum() / far.sum()) if far.sum() > 0 else float("nan")}
 
-def _generate(fm, ds, i: int, n: int, num_points: int, other=None):
-    """Real dense cloud of creature i and the axl_v4 cloud for its skeleton; with other, z is the mean of both codes."""
+def _generate(fm, ds, i: int, n: int, num_points: int, other=None, keep_joints=None):
+    """
+    Real dense cloud of creature i and the axl_v4 cloud for its skeleton; with other, z is the mean of both codes. keep_joints
+    keeps only the first joints: the annex appends the appendage bones after the original rig.
+    """
     from data.axl.dataset import collate_skeletons
     np.random.seed(n)
     item = ds[int(i)]
@@ -65,6 +68,8 @@ def _generate(fm, ds, i: int, n: int, num_points: int, other=None):
     if other is not None:
         np.random.seed(n)
         z = 0.5 * (z + code(other, ds[int(other)]["points"]))
+    if keep_joints is not None:
+        item = {**item, **{k: item[k][:keep_joints] for k in ("joints", "parents", "presence")}}
     b = collate_skeletons([item])
     args = [b[k].to(_device) for k in ("joints", "parents", "presence", "joint_mask")]
     g = torch.Generator(device=_device).manual_seed(n)
@@ -89,9 +94,14 @@ def generate(args):
     else:
         pairs = np.random.default_rng(2).choice(len(evaluation), size=(20, 2), replace=False)
         jobs = [(evaluation[a], evaluation[b]) for a, b in pairs]
+    def original_joints(i):
+        # Number of joints of the original rig, before the appendage bones of the annex
+        s, k = ds._index[int(i)]
+        return int(ds._meta[s]["joint_offsets"][k + 1] - ds._meta[s]["joint_offsets"][k])
     reals, gens = [], []
     for n, (i, other) in enumerate(jobs):
-        real, gen = _generate(fm, ds, i, n, args.points, other)
+        keep = original_joints(i) if args.skeleton == "original" else None
+        real, gen = _generate(fm, ds, i, n, args.points, other, keep)
         reals.append(real.half().numpy())
         gens.append(gen.half().numpy())
     indices = np.array([i for i, _ in jobs])
@@ -208,6 +218,8 @@ def main():
     g.add_argument("--checkpoint", default="checkpoints/axl_v4/model_epoch_010.pt")
     g.add_argument("--set", choices=("eval", "val", "mixed"), default="eval")
     g.add_argument("--points", type=int, choices=(8192, 2048), default=8192)
+    g.add_argument("--skeleton", choices=("extended", "original"), default="extended",
+                   help="original drops the appendage bones of an extended-rig model's skeletons (the code still reads them)")
     g.add_argument("--out", required=True)
     s = sub.add_parser("score")
     s.add_argument("--generated", required=True)
