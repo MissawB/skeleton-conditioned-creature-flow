@@ -425,6 +425,37 @@ Les points perdus sont mesurés par rapport au **squelette d'origine**, contre l
 ![Os d'appendice, parents](axl/plate_appendage_trial_parents.png)
 ![Os d'appendice, mélange](axl/plate_appendage_trial_mix.png)
 
+## Os d'appendice : entraînement complet sur Kaggle (appendage_v1)
+
+Même configuration que l'essai court (`configs/appendage_config.yaml`), entraînée sur une T4 Kaggle en fp16 (la carte n'a pas de bf16) : 58 époques de 20 000 créatures, en deux sessions de 690 min (40 époques, puis reprise pour les 18 dernières), 17 à 20 créatures/s, perte finale 0.0749. 29 pas fp16 non finis sautés sur 72 500. Quota Kaggle consommé : environ 17,7 h sur 30. Outillage : `scripts/kaggle_job.py` et `scripts/kaggle_kernel.py`.
+
+Le checkpoint retenu est celui de l'**époque 58** : sur la validation, il est le meilleur en perdus loin (28.9 %, contre 29.0 % à l'époque 40, 29.1 % à la 50) et en flou (15.7 %). Le plateau commence dès l'époque 40.
+
+| | perdus loin (éval / val) | perdus en tout (éval / val) | générés à plus de 0.05 (éval / val) | sensibilité au squelette |
+|---|---|---|---|---|
+| but | < 30 % | < 18 % | ≤ 34.7 % | ≥ 0.19 |
+| `axl_v4` (4 h 15) | 52.1 % / 47.9 % | 30.6 % / 25.5 % | 34.7 % / 24.5 % | 0.19 |
+| os d'appendice (2 h) | 35.5 % / 34.4 % | 34.3 % / 29.8 % | 33.2 % / 26.3 % | 0.57 |
+| **appendage_v1 (Kaggle, ép. 58)** | **26.1 % / 28.9 %** ✅ | 29.0 % / 24.6 % ❌ | **22.3 % / 15.7 %** ✅ | **0.49** ✅ |
+
+En génération sur 200 créatures de test (rigs étendus) :
+- squelette seul : COV-CD 95 %, écart médian au nuage réel 0.040 ;
+- squelette et code : COV-CD 98 %, écart médian au nuage réel 0.038.
+
+**Lecture** :
+- **Trois buts sur quatre sont atteints.** Les parties loin du squelette sont moitié moins perdues qu'avec `axl_v4` (26.1 % contre 52.1 %), et le flou recule de 12 points.
+- **Le but des points perdus en tout n'est pas atteint** (29.0 % pour moins de 18 %). Il fait à peine mieux que `axl_v4` : les corps restent clairsemés par endroits, et le sur-tirage des appendices y prend sa part.
+- **Planche des parents** (`docs/axl/plate_appendage_v1_parents.png`) :
+  - ailes de l'insecte et de la chauve-souris nettes, trompe et pattes de l'éléphant lisibles ;
+  - les deux antennes de l'insecte restent fondues en une seule pointe ;
+  - la tête cubique du robot reste arrondie ;
+  - un voile de points demeure autour des corps, plus léger qu'avant.
+- **Planche de mélange** (`docs/axl/plate_appendage_v1_mix.png`) : aucun débris ni superposition. Le squelette du parent dominant fixe toujours la silhouette : à 10 %, la créature est presque le parent B. Le vrai mélange attend la fusion des squelettes (étape des chimères).
+- **Navigateur** : même taille de réseau que `axl_v4` (43,7 Mo en ONNX), écart maximal ONNX/PyTorch de 6·10⁻⁶. Sur le GPU intégré AMD : 9,0 s (2048 points), 28,3 s (4096), 42,5 s (8192) par créature.
+
+![appendage_v1, parents](axl/plate_appendage_v1_parents.png)
+![appendage_v1, mélange](axl/plate_appendage_v1_mix.png)
+
 ## Os d'appendice à l'inférence : d'où ils viennent, et sans eux
 
 **Décision** : l'utilisateur ne dessine jamais d'os.
