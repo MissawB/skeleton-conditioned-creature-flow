@@ -194,6 +194,20 @@ class AXLDataset(Dataset):
         return {"points": points, "area": area, "keep": keep, "joints": joints, "parents": parents, "presence": presence,
                 "rest_joints": rest_joints, "params": applied, "appendage": appendage}
 
+    def owners(self, i: int) -> np.ndarray:
+        """(N,) joint owning each dense point of creature i: its dominant skin joint, or its appendage bone from the annex."""
+        s, k = self._index[i]
+        meta, arrays = self._meta[s], self._shard_arrays(s)
+        p0, p1 = meta["point_offsets"][k], meta["point_offsets"][k + 1]
+        skin_idx = np.asarray(arrays["skin_idx"][p0:p1]).astype(np.int64)
+        skin_w = np.asarray(arrays["skin_w"][p0:p1])
+        owner = skin_idx[np.arange(len(skin_idx)), np.argmax(skin_w, axis=1)]
+        if self._annex_file is not None:
+            a = self._appendages()
+            p0a, p1a = a["point_offsets"][i], a["point_offsets"][i + 1]
+            owner[a["point_index"][p0a:p1a]] = a["point_joint"][p0a:p1a]
+        return owner
+
     def _area(self, raw: dict) -> np.ndarray:
         return raw["area"] * np.where(raw["appendage"], self.oversample, 1.0)
 
