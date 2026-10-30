@@ -18,6 +18,7 @@ from data.axl.sampling import sample_surface
 from data.axl.skeleton import parents_from_bones
 
 TRAIN_CREATURES = 2000
+NUM_NEAR, NUM_VOLUME = 32768, 8192   # query layout of an entry: near queries first, then volume ones
 KEYS = ("surface", "edge", "query")
 
 def mesh_in_cache_frame(row: dict, cached: dict) -> tuple:
@@ -33,7 +34,7 @@ def mesh_in_cache_frame(row: dict, cached: dict) -> tuple:
     return (vertices @ R - centre) * cached["scale"], faces
 
 def process_fields(row: dict, cached: dict, rng: np.random.Generator, num_surface: int = 16384, num_edge: int = 4096,
-                   num_near: int = 32768, num_volume: int = 8192, thickness: float = 0.008) -> dict:
+                   num_near: int = NUM_NEAR, num_volume: int = NUM_VOLUME, thickness: float = 0.008) -> dict:
     """One mirror row and its main-cache entry -> surface, sharp-edge and labelled query points. Raises ValueError(reason)."""
     vertices, faces = mesh_in_cache_frame(row, cached)
     surface = sample_surface(vertices, faces, num_surface, rng)[0]

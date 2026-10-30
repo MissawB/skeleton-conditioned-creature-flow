@@ -1,0 +1,57 @@
+import os
+import sys
+import pyarrow.parquet as pq
+import torch
+import yaml
+from data.axl.build_fields import build_fields, select_field_creatures
+from data.axl.fields_dataset import FieldDataset
+from scripts.train_fields import main
+from tests.test_appendage_annex import _cache
+
+
+def _fields(tmp_path):
+    cache = _cache(tmp_path)
+    out = tmp_path / "fields"
+    build_fields("train", cache, out, select_field_creatures(cache)["train"],
+                 open_fn=lambda p: pq.ParquetFile(tmp_path / "mirror" / p))
+    return cache, str(out)
+
+
+def _config(tmp_path, cache, fields, epochs=1):
+    cfg = {"data": {"cache_dir": cache, "fields_dir": fields, "num_surface": 256, "num_query": 512, "num_workers": 0},
+           "model": {"code_dim": 16, "hidden": 32, "enc_layers": 2, "dec_layers": 2, "fourier": 4, "k_nearest": 4,
+                     "temperature": 0.05},
+           "training": {"batch_size": 2, "learning_rate": 0.001, "weight_decay": 0.0, "num_epochs": epochs,
+                        "checkpoint_dir": str(tmp_path / "unused"), "device": "cpu"}}
+    path = tmp_path / "fields_cfg.yaml"
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return path
+
+
+def test_dataset_item_shapes_and_owner_range(tmp_path):
+    cache, fields = _fields(tmp_path)
+    item = FieldDataset(fields, cache, "train", num_surface=256, num_query=512)[0]
+    assert item["surface"].shape == (256, 3) and item["query"].shape == (512, 3) and item["occ"].dtype == torch.bool
+    assert item["owners"].min() >= 0 and item["owners"].max() < len(item["joints"])
+    assert len(item["parents"]) == len(item["joints"])
+
+
+def test_train_fields_budget_stops_and_saves(tmp_path, monkeypatch):
+    cache, fields = _fields(tmp_path)
+    config = _config(tmp_path, cache, fields, epochs=3)
+    monkeypatch.setattr(sys, "argv", ["train_fields.py", "--config", str(config), "--max-minutes", "0.0001",
+                                      "--checkpoint-dir", str(tmp_path / "ckpt")])
+    main()
+    assert os.listdir(tmp_path / "ckpt") == ["model_epoch_001.pt"]
+
+
+def test_train_fields_resumes(tmp_path, monkeypatch):
+    cache, fields = _fields(tmp_path)
+    ckpt = str(tmp_path / "ckpt")
+    monkeypatch.setattr(sys, "argv", ["train_fields.py", "--config", str(_config(tmp_path, cache, fields, 1)), "--checkpoint-dir", ckpt])
+    main()
+    monkeypatch.setattr(sys, "argv", ["train_fields.py", "--config", str(_config(tmp_path, cache, fields, 2)),
+                                      "--checkpoint-dir", ckpt, "--resume"])
+    main()
+    assert sorted(os.listdir(ckpt)) == ["model_epoch_001.pt", "model_epoch_002.pt"]
+    assert torch.load(os.path.join(ckpt, "model_epoch_002.pt"), weights_only=False)["epoch"] == 2
