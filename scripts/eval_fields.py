@@ -62,13 +62,34 @@ def summarize(rows: list) -> dict:
     return {**median_stats(rows), **{f"pooled_{k}": v for k, v in pooled_lost(rows).items()},
             "missing": int(sum(np.isinf(r["prec_med"]) for r in rows))}
 
+def _head_corners(real, head_min_y: float) -> np.ndarray:
+    """(8,3) corners of the box around the real points above head_min_y."""
+    head = np.asarray(real)[np.asarray(real)[:, 1] > head_min_y]
+    lo, hi = head.min(0), head.max(0)
+    return np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+
 def corner_distances(gen, real, head_min_y: float = 0.42) -> np.ndarray:
     """(8,) distance from the nearest generated point to each corner of the box around the real points above head_min_y."""
     from scipy.spatial import cKDTree
-    head = np.asarray(real)[np.asarray(real)[:, 1] > head_min_y]
-    lo, hi = head.min(0), head.max(0)
-    corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
-    return cKDTree(np.asarray(gen)).query(corners)[0]
+    return cKDTree(np.asarray(gen)).query(_head_corners(real, head_min_y))[0]
+
+def field_corner_distances(logit_fn, real, head_min_y: float = 0.42, half: float = 0.06, step: float = 0.003) -> np.ndarray:
+    """(8,) distance from each head corner to the nearest point the field puts inside, read on a fine local grid
+    (no mesh extraction involved); inf when nothing is inside within half of the corner."""
+    axis = torch.arange(-half, half + step / 2, step)
+    offsets = torch.stack(torch.meshgrid(axis, axis, axis, indexing="ij"), -1).reshape(-1, 3)
+    out = []
+    for corner in torch.as_tensor(_head_corners(real, head_min_y), dtype=torch.float32):
+        inside = logit_fn(corner + offsets).float().cpu() > 0
+        out.append(float(offsets[inside].norm(dim=-1).min()) if inside.any() else float("inf"))
+    return np.array(out)
+
+def load_ceiling(path: str, uuids: list) -> dict:
+    """{position: ceiling cloud or None} from an earlier --out file over the same creatures in the same order."""
+    with np.load(path) as data:
+        if data["uuids"].tolist() != list(uuids):
+            raise ValueError(f"{path} was written for other creatures")
+        return {n: data[f"plafond_{n}"] if f"plafond_{n}" in data.files else None for n in range(len(uuids))}
 
 def test_meshes(cache_dir: str, out_dir: str, uuids: set) -> dict:
     """{uuid: (vertices, faces)} of test creatures in the main cache frame, read from the mirror once and kept in out_dir."""
@@ -116,17 +137,21 @@ def main():
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--ceiling-only", action="store_true")
     parser.add_argument("--set", choices=("eval", "val"), default="val")
+    parser.add_argument("--ceiling", default=None, help="reuse the ceiling clouds of an earlier --out file on the same set")
     parser.add_argument("--resolution", type=int, default=256)
     parser.add_argument("--out", default=None)
     parser.add_argument("--plate", default=None)
+    parser.add_argument("--only", nargs="+", default=None, help="keep only the creatures whose uuid starts with these prefixes")
     args = parser.parse_args()
     with open(args.config, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     d = cfg["data"]
     reference = np.load(f"data/cache/haze/kaggle058_{args.set}_8192.npz")
     uuids, indices = reference["uuids"].tolist(), reference["indices"]
+    keep = [n for n, u in enumerate(uuids) if args.only is None or u.startswith(tuple(args.only))]
     skeletons = _skeletons(indices, "configs/axl_config.yaml")
-    meshes = test_meshes(d["cache_dir"], d["fields_dir"], set(uuids))
+    saved = load_ceiling(args.ceiling, uuids) if args.ceiling else None
+    meshes = {} if saved is not None else test_meshes(d["cache_dir"], d["fields_dir"], set(uuids))
     from data.axl.occupancy import occupancy
     from data.axl.dataset import AXLDataset
     extended = AXLDataset(d["cache_dir"], "test", augment=False, appendages=True)
@@ -139,17 +164,23 @@ def main():
         items = FieldDataset(d["fields_dir"], d["cache_dir"], "test", uuids=set(uuids), num_surface=d["num_surface"])
         position = {items.uuid(n): n for n in range(len(items))}
     rows = {"modèle": [], "plafond": [], "appendage_v1": []}
-    clouds, corners = {}, {}
+    clouds, corners, field_corners = {}, {}, {}
     for n, u in enumerate(uuids):
+        if n not in keep:
+            continue
         real, (joints, parents) = reference["real"][n].astype(np.float32), skeletons[n]
         out = {"réel": real, "appendage_v1": reference["gen"][n].astype(np.float32)}
         rows["appendage_v1"].append(score_creature(out["appendage_v1"], real, joints, parents))
         rng = np.random.default_rng(n)
-        if u in meshes:
+        if saved is not None:
+            ceiling = saved[n]
+        elif u in meshes:
             v, f = meshes[u]
             rig = extended.deformed(int(indices[n]), rng, augment=False)
-            ceiling = field_surface(lambda q: torch.from_numpy(occupancy(q.numpy(), v, f, d["thickness"]).astype(np.float32) * 2 - 1),
-                                    torch.from_numpy(rig["joints"]), torch.from_numpy(rig["parents"]), args.resolution, rng=rng)
+            exact = lambda q: torch.from_numpy(occupancy(q.numpy(), v, f, d["thickness"]).astype(np.float32) * 2 - 1)
+            ceiling = field_surface(exact, torch.from_numpy(rig["joints"]), torch.from_numpy(rig["parents"]), args.resolution, rng=rng)
+            if u.startswith(ROBOT):
+                field_corners["plafond"] = field_corner_distances(exact, real).round(3).tolist()
         else:
             ceiling = None
         out["plafond"] = ceiling
@@ -164,6 +195,8 @@ def main():
                     fn = lambda q: model.decode(codes, a[2], a[3], a[4], q.to(_device)[None])[0]
                     gen = field_surface(fn, batch["joints"][0][batch["joint_mask"][0]], batch["parents"][0][batch["joint_mask"][0]],
                                         args.resolution, rng=rng)
+                    if u.startswith(ROBOT):
+                        field_corners["modèle"] = field_corner_distances(fn, real).round(3).tolist()
             else:
                 gen = None
             out["modèle"] = gen
@@ -172,6 +205,7 @@ def main():
         if u.startswith(ROBOT):
             corners = {name: corner_distances(c, real).round(3).tolist() for name, c in out.items() if c is not None}
         print(f"{n + 1}/{len(uuids)} {u[:8]}", flush=True)
+    uuids = [u for u in uuids if u in clouds]
     results = {}
     for name, part in rows.items():
         if part:
@@ -181,6 +215,8 @@ def main():
                   f"missing {results[name]['missing']}", flush=True)
     if corners:
         print("robot corners:", json.dumps(corners), flush=True)
+        # Same corners read on the field itself: a gap with the line above comes from the mesh extraction
+        print("robot corners (field, no mesh):", json.dumps(field_corners), flush=True)
     if "modèle" in results:
         m, c = results["modèle"], results["plafond"]
         lost_goal = GOALS["lost"] if c["pooled_lost"] <= 0.13 else min(c["pooled_lost"] + 0.05, GOALS["appendage_v1_lost"])
@@ -188,6 +224,7 @@ def main():
               f" | lost_far <= 0.2606: {m['pooled_lost_far'] <= GOALS['lost_far']}", flush=True)
     if args.out:
         np.savez(args.out, uuids=np.array(uuids), results=json.dumps(results), corners=json.dumps(corners),
+                 field_corners=json.dumps(field_corners),
                  **{f"{name}_{n}": c for n, u in enumerate(uuids) for name, c in clouds[u].items()
                     if c is not None and name in ("modèle", "plafond")})
     if args.plate:

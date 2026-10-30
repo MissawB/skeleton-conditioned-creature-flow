@@ -38,6 +38,17 @@ def test_corner_distances_on_a_cube():
     assert (corner_distances(shrunk, real) > 0.03).all()
 
 
+def test_field_corner_distances_without_meshing():
+    from scripts.eval_fields import field_corner_distances
+    real = _cube_surface(half=0.2, centre=(0, 0.7, 0))       # whole cube above head_min_y
+    centre = torch.tensor([0, 0.7, 0])
+    cube = lambda q: 0.2 - (q - centre).abs().max(dim=-1).values
+    assert (field_corner_distances(cube, real) < 0.006).all()
+    sphere = lambda q: 0.3 - (q - centre).norm(dim=-1)       # corners sit 0.2*sqrt(3) - 0.3 = 0.046 outside
+    assert np.allclose(field_corner_distances(sphere, real), 0.2 * np.sqrt(3) - 0.3, atol=0.006)
+    assert np.isinf(field_corner_distances(lambda q: -torch.ones(q.shape[:-1]), real)).all()
+
+
 def test_summary_is_json_serialisable():
     import json
     from scripts.eval_fields import summarize
@@ -46,3 +57,14 @@ def test_summary_is_json_serialisable():
     rows = [score_creature(None, real, joints, parents), score_creature(real.numpy(), real, joints, parents)]
     summary = summarize(rows)
     assert summary["missing"] == 1 and json.loads(json.dumps(summary))["missing"] == 1
+
+
+def test_saved_ceiling_is_reused_by_position(tmp_path):
+    import pytest
+    from scripts.eval_fields import load_ceiling
+    cloud = np.ones((8, 3), np.float32)
+    np.savez(tmp_path / "c.npz", uuids=np.array(["a", "b"]), plafond_1=cloud)
+    ceilings = load_ceiling(str(tmp_path / "c.npz"), ["a", "b"])
+    assert ceilings[0] is None and np.array_equal(ceilings[1], cloud)
+    with pytest.raises(ValueError):
+        load_ceiling(str(tmp_path / "c.npz"), ["b", "a"])
