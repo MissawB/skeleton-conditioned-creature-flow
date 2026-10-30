@@ -57,6 +57,11 @@ def score_creature(gen, real, joints, parents) -> dict:
     gen = torch.as_tensor(gen, dtype=torch.float32)
     return {**haze_stats(gen, real), **lost_stats(gen.to(_device), real, joints, parents)}
 
+def summarize(rows: list) -> dict:
+    """Median haze and lost stats, pooled lost shares and the number of creatures without a surface (JSON-ready)."""
+    return {**median_stats(rows), **{f"pooled_{k}": v for k, v in pooled_lost(rows).items()},
+            "missing": int(sum(np.isinf(r["prec_med"]) for r in rows))}
+
 def corner_distances(gen, real, head_min_y: float = 0.42) -> np.ndarray:
     """(8,) distance from the nearest generated point to each corner of the box around the real points above head_min_y."""
     from scipy.spatial import cKDTree
@@ -123,6 +128,8 @@ def main():
     skeletons = _skeletons(indices, "configs/axl_config.yaml")
     meshes = test_meshes(d["cache_dir"], d["fields_dir"], set(uuids))
     from data.axl.occupancy import occupancy
+    from data.axl.dataset import AXLDataset
+    extended = AXLDataset(d["cache_dir"], "test", augment=False, appendages=True)
     model = items = None
     if not args.ceiling_only:
         from data.axl.fields_dataset import FieldDataset, collate_fields
@@ -140,8 +147,9 @@ def main():
         rng = np.random.default_rng(n)
         if u in meshes:
             v, f = meshes[u]
+            rig = extended.deformed(int(indices[n]), rng, augment=False)
             ceiling = field_surface(lambda q: torch.from_numpy(occupancy(q.numpy(), v, f, d["thickness"]).astype(np.float32) * 2 - 1),
-                                    joints, parents, args.resolution, rng=rng)
+                                    torch.from_numpy(rig["joints"]), torch.from_numpy(rig["parents"]), args.resolution, rng=rng)
         else:
             ceiling = None
         out["plafond"] = ceiling
@@ -167,8 +175,7 @@ def main():
     results = {}
     for name, part in rows.items():
         if part:
-            results[name] = {**median_stats(part), **{f"pooled_{k}": v for k, v in pooled_lost(part).items()},
-                             "missing": sum(np.isinf(r["prec_med"]) for r in part)}
+            results[name] = summarize(part)
             print(f"{name:12s} out>0.02 {results[name]['out>0.02']:.4f} | out>0.05 {results[name]['out>0.05']:.4f} | "
                   f"lost {results[name]['pooled_lost']:.4f} | lost_far {results[name]['pooled_lost_far']:.4f} | "
                   f"missing {results[name]['missing']}", flush=True)

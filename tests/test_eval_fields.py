@@ -36,3 +36,13 @@ def test_corner_distances_on_a_cube():
     assert np.allclose(corner_distances(real.copy(), real), 0, atol=0.02)
     shrunk = (real - [0, 0.6, 0]) * 0.8 + [0, 0.6, 0]       # corners pulled inwards by 0.04 per axis
     assert (corner_distances(shrunk, real) > 0.03).all()
+
+
+def test_summary_is_json_serialisable():
+    import json
+    from scripts.eval_fields import summarize
+    real = torch.from_numpy(_cube_surface(0.2, (0, 0, 0), n=512)).float()
+    joints, parents = torch.tensor([[0., -0.2, 0], [0., 0.2, 0]]), torch.tensor([-1, 0])
+    rows = [score_creature(None, real, joints, parents), score_creature(real.numpy(), real, joints, parents)]
+    summary = summarize(rows)
+    assert summary["missing"] == 1 and json.loads(json.dumps(summary))["missing"] == 1
