@@ -1,0 +1,38 @@
+import numpy as np
+import torch
+from scripts.eval_fields import corner_distances, field_surface, score_creature
+
+
+def _one_joint():
+    return torch.zeros(1, 3), torch.tensor([-1])
+
+
+def _cube_surface(half, centre, n=6000, seed=0):
+    rng = np.random.default_rng(seed)
+    p = rng.uniform(-half, half, (n, 3))
+    axis = rng.integers(3, size=n)
+    p[np.arange(n), axis] = np.where(rng.random(n) < 0.5, -half, half)
+    return p + np.asarray(centre)
+
+
+def test_field_surface_of_a_sphere():
+    pts = field_surface(lambda q: 0.3 - q.norm(dim=-1), *_one_joint(), resolution=64, rng=np.random.default_rng(0))
+    r = np.linalg.norm(pts, axis=1)
+    assert pts.shape == (8192, 3) and abs(np.median(r) - 0.3) < 0.01
+
+
+def test_empty_field_scores_as_lost():
+    rng = np.random.default_rng(0)
+    assert field_surface(lambda q: -torch.ones(q.shape[:-1]), *_one_joint(), resolution=32, rng=rng) is None
+    assert field_surface(lambda q: torch.ones(q.shape[:-1]), *_one_joint(), resolution=32, rng=rng) is None
+    real = torch.from_numpy(_cube_surface(0.2, (0, 0, 0), n=512)).float()
+    joints, parents = torch.tensor([[0., -0.2, 0], [0., 0.2, 0]]), torch.tensor([-1, 0])
+    row = score_creature(None, real, joints, parents)
+    assert row["lost"] == 1.0 and row["out>0.02"] == 1.0 and row["out>0.05"] == 1.0 and 0 <= row["far_share"] <= 1
+
+
+def test_corner_distances_on_a_cube():
+    real = _cube_surface(half=0.2, centre=(0, 0.6, 0))
+    assert np.allclose(corner_distances(real.copy(), real), 0, atol=0.02)
+    shrunk = (real - [0, 0.6, 0]) * 0.8 + [0, 0.6, 0]       # corners pulled inwards by 0.04 per axis
+    assert (corner_distances(shrunk, real) > 0.03).all()
