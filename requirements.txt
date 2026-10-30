@@ -9,3 +9,5 @@ onnx==1.23.2
 onnxscript==0.7.2
 onnxruntime==1.31.1
 kaggle==2.2.5
+libigl==2.6.3
+scikit-image==0.26.0
