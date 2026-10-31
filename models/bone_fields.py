@@ -54,30 +54,64 @@ def _mlp(sizes):
     return nn.Sequential(*layers[:-1])
 
 class BoneFieldAE(nn.Module):
+    """
+    tokens=0: each joint is one code, max-pooled from its points. tokens=M: each joint is M codes, M learned queries
+    attending to the joint's points (seen with Fourier features), and a query reads its neighbours' codes by attention.
+    """
     def __init__(self, code_dim: int = 64, hidden: int = 128, enc_layers: int = 3, dec_layers: int = 4, fourier: int = 6,
-                 k_nearest: int = 8, temperature: float = 0.05):
+                 k_nearest: int = 8, temperature: float = 0.05, tokens: int = 0, heads: int = 4):
         super().__init__()
-        self.k, self.temperature, self.fourier = k_nearest, temperature, fourier
-        self.point_mlp = _mlp([3] + [hidden] * enc_layers)
-        self.to_code = nn.Linear(hidden, code_dim)
-        self.empty_code = nn.Parameter(torch.randn(code_dim) * 0.02)
+        self.k, self.temperature, self.fourier, self.tokens, self.heads = k_nearest, temperature, fourier, tokens, heads
         local_dim = 3 + 6 * fourier + 1
+        self.point_mlp = _mlp([3 + (6 * fourier if tokens else 0)] + [hidden] * enc_layers)
+        self.to_code = nn.Linear(hidden, code_dim)
+        self.empty_code = nn.Parameter(torch.randn(max(tokens, 1), code_dim).squeeze(0) * 0.02)
+        if tokens:
+            self.token_queries = nn.Parameter(torch.randn(tokens, hidden) * 0.02)
+            self.to_kv = nn.Linear(hidden, 2 * hidden)
+            self.token_mlp = _mlp([hidden, hidden, hidden])
+            self.read = nn.Linear(local_dim, code_dim)
         self.decoder = _mlp([local_dim + code_dim] + [hidden] * dec_layers + [1])
 
+    def _fourier(self, local: torch.Tensor) -> torch.Tensor:
+        freqs = (2.0 ** torch.arange(self.fourier, device=local.device, dtype=local.dtype)) * math.pi
+        angles = local[..., None] * freqs
+        return torch.cat([local, angles.sin().flatten(-2), angles.cos().flatten(-2)], dim=-1)
+
     def encode(self, surface, owners, joints, parents, joint_mask) -> torch.Tensor:
-        """(B,J,C): max-pooled features of the points each joint owns, in its frame; joints without points get empty_code."""
+        """
+        (B,J,C), or (B,J,M,C) with tokens: features of the points each joint owns, in its frame; joints without points
+        get empty_code.
+        """
         origin, rot, scale = joint_frames(joints, parents, joint_mask)
         B, J = joints.shape[:2]
         o = torch.gather(origin, 1, owners[..., None].expand(-1, -1, 3))
         R = torch.gather(rot, 1, owners[..., None, None].expand(-1, -1, 3, 3))
         s = torch.gather(scale, 1, owners)
         local = torch.einsum("bnij,bnj->bni", R, surface - o) / s[..., None]
-        h = self.point_mlp(local)
+        h = self.point_mlp(self._fourier(local) if self.tokens else local)
+        counts = torch.zeros(B, J, device=h.device).scatter_add_(1, owners, torch.ones_like(owners, dtype=torch.float))
+        has_points = counts > 0
+        if self.tokens:
+            return self._attend(h, owners, has_points)
         pooled = torch.full((B, J, h.shape[-1]), float("-inf"), device=h.device, dtype=h.dtype)
         pooled = pooled.scatter_reduce(1, owners[..., None].expand_as(h), h, reduce="amax", include_self=True)
-        has_points = torch.isfinite(pooled[..., 0])
         codes = self.to_code(torch.where(has_points[..., None], pooled, torch.zeros_like(pooled)))
         return torch.where(has_points[..., None], codes, self.empty_code.to(codes.dtype).expand_as(codes))
+
+    def _attend(self, h, owners, has_points) -> torch.Tensor:
+        """(B,J,M,C): the M queries of each joint attend only to that joint's points."""
+        B, N, H = h.shape
+        J, M, nh = has_points.shape[1], self.tokens, self.heads
+        row_joint = torch.arange(J, device=h.device).repeat_interleave(M)                  # (J*M,)
+        allowed = owners[:, None, :] == row_joint[None, :, None]                            # (B,J*M,N)
+        allowed = allowed | ~has_points.repeat_interleave(M, 1)[..., None]                  # empty joints: any row, replaced below
+        k, v = self.to_kv(h).view(B, N, 2, nh, H // nh).permute(2, 0, 3, 1, 4)
+        q = self.token_queries.to(h.dtype).repeat(J, 1).view(1, J * M, nh, H // nh).transpose(1, 2).expand(B, -1, -1, -1)
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=allowed[:, None])
+        out = out.transpose(1, 2).reshape(B, J, M, H)
+        codes = self.to_code(out + self.token_mlp(out))
+        return torch.where(has_points[..., None, None], codes, self.empty_code.to(codes.dtype).expand_as(codes))
 
     def decode(self, codes, joints, parents, joint_mask, query) -> torch.Tensor:
         """(B,Q) occupancy logits: soft maximum over the k nearest joint segments of each query."""
@@ -91,13 +125,19 @@ class BoneFieldAE(nn.Module):
         o = torch.gather(origin, 1, flat[..., None].expand(-1, -1, 3)).view(B, Q, k, 3)
         R = torch.gather(rot, 1, flat[..., None, None].expand(-1, -1, 3, 3)).view(B, Q, k, 3, 3)
         s = torch.gather(scale, 1, flat).view(B, Q, k)
-        c = torch.gather(codes, 1, flat[..., None].expand(-1, -1, codes.shape[-1])).view(B, Q, k, -1)
         local = torch.einsum("bqkij,bqkj->bqki", R, query[:, :, None] - o) / s[..., None]
-        freqs = (2.0 ** torch.arange(self.fourier, device=query.device, dtype=query.dtype)) * math.pi
-        angles = local[..., None] * freqs                                             # (B,Q,k,3,F)
         valid = torch.isfinite(near_dist)
         d = torch.where(valid, near_dist, torch.zeros_like(near_dist))
-        features = torch.cat([local, angles.sin().flatten(-2), angles.cos().flatten(-2), d[..., None], c], dim=-1)
+        position = torch.cat([self._fourier(local), d[..., None]], dim=-1)
+        width = codes[0, 0].numel()
+        c = torch.gather(codes.reshape(B, codes.shape[1], width), 1, flat[..., None].expand(-1, -1, width))
+        if self.tokens:
+            c = c.view(B, Q, k, self.tokens, -1)                                     # read the neighbour's M codes
+            w = torch.einsum("bqkc,bqkmc->bqkm", self.read(position), c) / math.sqrt(c.shape[-1])
+            c = torch.einsum("bqkm,bqkmc->bqkc", w.softmax(-1), c)
+        else:
+            c = c.view(B, Q, k, -1)
+        features = torch.cat([position, c], dim=-1)
         logit = self.decoder(features)[..., 0] - FAR_WIDTH * F.softplus((d - FAR) / FAR_WIDTH) * 50
         logit = torch.where(valid, logit, torch.full_like(logit, MASKED))
         return self.temperature * torch.logsumexp(logit / self.temperature, dim=-1)

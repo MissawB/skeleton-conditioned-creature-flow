@@ -1,3 +1,4 @@
+import pytest
 import torch
 from models.bone_fields import BoneFieldAE, joint_frames
 
@@ -21,8 +22,9 @@ def test_bone_frames_handle_zero_length():
     assert (s >= 0.05).all() and torch.equal(o, joints)
 
 
-def test_far_query_is_outside_and_finite():
-    out = BoneFieldAE()(*_toy_batch(), query=torch.tensor([[[50., 50, 50]]]))
+@pytest.mark.parametrize("tokens", [0, 4])
+def test_far_query_is_outside_and_finite(tokens):
+    out = BoneFieldAE(tokens=tokens)(*_toy_batch(), query=torch.tensor([[[50., 50, 50]]]))
     assert torch.isfinite(out).all() and (out < 0).all()
 
 
@@ -34,9 +36,10 @@ def test_joint_without_points_gets_empty_code():
     assert torch.isfinite(codes).all()
 
 
-def test_padded_joints_are_ignored():
+@pytest.mark.parametrize("tokens", [0, 4])
+def test_padded_joints_are_ignored(tokens):
     torch.manual_seed(0)
-    m = BoneFieldAE().eval()
+    m = BoneFieldAE(tokens=tokens).eval()
     surface, owners, joints, parents, mask = _toy_batch()
     pj = torch.cat([joints, torch.zeros(1, 3, 3)], 1)
     pp = torch.cat([parents, torch.full((1, 3), -2)], 1)
@@ -62,10 +65,11 @@ def _sticks(n_query=2048, g=None):
     return surface, owners, joints, parents, mask, q, occ
 
 
-def test_overfits_two_parallel_sticks():
+@pytest.mark.parametrize("tokens", [0, 4])
+def test_overfits_two_parallel_sticks(tokens):
     torch.manual_seed(0)
     g = torch.Generator().manual_seed(0)
-    m = BoneFieldAE(code_dim=32, hidden=64)
+    m = BoneFieldAE(code_dim=32, hidden=64, tokens=tokens)
     opt = torch.optim.Adam(m.parameters(), lr=1e-3)
     for _ in range(400):
         surface, owners, joints, parents, mask, q, occ = _sticks(g=g)
@@ -74,3 +78,22 @@ def test_overfits_two_parallel_sticks():
     probe = torch.tensor([[[0., 0.25, 0], [-0.03, 0.25, 0], [0.03, 0.25, 0]]])
     logit = m(surface, owners, joints, parents, mask, probe)[0]
     assert logit[0] < 0 and logit[1] > 0 and logit[2] > 0
+
+
+def test_token_codes_hold_one_set_per_joint():
+    surface, owners, joints, parents, mask = _toy_batch()
+    owners[:] = 1
+    codes = BoneFieldAE(code_dim=16, tokens=4).encode(surface, owners, joints, parents, mask)
+    assert codes.shape == (1, 3, 4, 16) and torch.isfinite(codes).all()
+    assert torch.equal(codes[0, 0], codes[0, 2]) and not torch.equal(codes[0, 0], codes[0, 1])
+
+
+def test_token_codes_only_see_their_own_points():
+    torch.manual_seed(0)
+    m = BoneFieldAE(code_dim=16, tokens=4).eval()
+    surface, owners, joints, parents, mask = _toy_batch()
+    moved = surface.clone()
+    moved[owners == 1] += 0.05                      # reshape joint 1 only
+    a, b = m.encode(surface, owners, joints, parents, mask), m.encode(moved, owners, joints, parents, mask)
+    assert torch.allclose(a[0, 0], b[0, 0], atol=1e-6) and torch.allclose(a[0, 2], b[0, 2], atol=1e-6)
+    assert not torch.allclose(a[0, 1], b[0, 1], atol=1e-4)
