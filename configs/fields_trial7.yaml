@@ -1,0 +1,29 @@
+# Trial 7: trial 6 (neighbour-informed codes on the shell cache) with appendage surface points and near queries drawn 4x as often (data.oversample)
+data:
+  cache_dir: "data/cache/axl"
+  fields_dir: "data/cache/axl_fields_shell"
+  num_surface: 4096
+  edge_share: 0.25
+  num_query: 8192
+  near_share: 0.8
+  animal_ratio: 0.7
+  num_workers: 2
+  thickness: 0.008        # sheet thickening used when the cache was built (data/axl/build_fields.py)
+  oversample: 4.0         # appendage points and near queries drawn 4x as often in training items, as in appendage_v1
+model:
+  code_dim: 128
+  hidden: 384
+  enc_layers: 3
+  dec_layers: 4
+  fourier: 6
+  k_nearest: 8
+  temperature: 0.05
+  neighbours: true
+training:
+  balance: true
+  batch_size: 16
+  learning_rate: 0.0005
+  weight_decay: 0.00001
+  num_epochs: 40
+  checkpoint_dir: "checkpoints/fields_trial7"
+  device: "cuda"

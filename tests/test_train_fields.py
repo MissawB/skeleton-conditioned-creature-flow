@@ -77,3 +77,20 @@ def test_train_fields_runs_balanced(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["train_fields.py", "--config", str(config), "--checkpoint-dir", str(tmp_path / "ckpt")])
     main()
     assert os.listdir(tmp_path / "ckpt") == ["model_epoch_001.pt"]
+
+
+def test_oversample_draws_more_appendage_points_and_near_queries(tmp_path):
+    import numpy as np
+    from scipy.spatial import cKDTree
+    from data.axl.build_fields import NUM_NEAR
+    cache, fields = _fields(tmp_path)
+    shares = {}
+    for oversample in (1.0, 8.0):
+        ds = FieldDataset(fields, cache, "train", num_surface=2048, num_query=4096, near_share=1.0, oversample=oversample)
+        n = next(n for n in range(len(ds)) if ds.axl.deformed(ds.items[n][2], np.random.default_rng(0), augment=False)["appendage"].any())
+        raw = ds.axl.deformed(ds.items[n][2], np.random.default_rng(0), augment=False)
+        tree = cKDTree(raw["points"])
+        np.random.seed(0)
+        item = ds[n]
+        shares[oversample] = [raw["appendage"][tree.query(item[k].numpy())[1]].mean() for k in ("surface", "query")]
+    assert shares[8.0][0] > 1.5 * shares[1.0][0] and shares[8.0][1] > 1.5 * shares[1.0][1]

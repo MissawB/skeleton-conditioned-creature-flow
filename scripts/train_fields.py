@@ -46,10 +46,12 @@ def balanced_weights(occ: torch.Tensor, n_near: int) -> torch.Tensor:
             w[:, part] = torch.where(o, o.numel() / (2 * n_in), o.numel() / (2 * n_out))
     return w
 
-def _step(model, batch, device, n_near=None):
+AMP = {"bf16": torch.bfloat16, "fp16": torch.float16}
+
+def _step(model, batch, device, n_near=None, precision="bf16"):
     """BCE and accuracy of a batch; with n_near the BCE is weighted by balanced_weights."""
     args = [batch[k].to(device) for k in ARGS]
-    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
+    with torch.autocast("cuda", dtype=AMP.get(precision, torch.bfloat16), enabled=device == "cuda" and precision in AMP):
         logits = model(*args)
     occ = batch["occ"].to(device)
     weight = balanced_weights(occ, n_near) if n_near is not None else None
@@ -62,16 +64,21 @@ def main():
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--max-minutes", type=float, default=None, help="stop and save before this much wall time")
     parser.add_argument("--checkpoint-dir", default=None)
+    parser.add_argument("--fields-dir", default=None)
+    parser.add_argument("--cache-dir", default=None)
+    parser.add_argument("--mixed-precision", default="bf16", choices=["bf16", "fp16", "no"],
+                        help="fp16 (GPUs without bf16, such as Kaggle's T4) scales the loss")
     args = parser.parse_args()
     with open(args.config, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     d, t = cfg["data"], cfg["training"]
+    d["fields_dir"], d["cache_dir"] = args.fields_dir or d["fields_dir"], args.cache_dir or d["cache_dir"]
     device = t.get("device", "cuda") if torch.cuda.is_available() else "cpu"
     ckpt_dir = args.checkpoint_dir or t["checkpoint_dir"]
     os.makedirs(ckpt_dir, exist_ok=True)
     sizes = dict(num_surface=d["num_surface"], num_query=d["num_query"], edge_share=d.get("edge_share", 0.25),
                  near_share=d.get("near_share", 0.8))
-    train = FieldDataset(d["fields_dir"], d["cache_dir"], "train", **sizes)
+    train = FieldDataset(d["fields_dir"], d["cache_dir"], "train", oversample=d.get("oversample", 1.0), **sizes)
     val_uuids = validation_uuids(d["cache_dir"])
     val = FieldDataset(d["fields_dir"], d["cache_dir"], "test", uuids=val_uuids, **sizes) if val_uuids else None
     weights = sampling_weights(train.groups, d.get("animal_ratio", 0.7))
@@ -80,12 +87,15 @@ def main():
     model = build_model(cfg).to(device)
     n_near = int(round(sizes["num_query"] * sizes["near_share"])) if t.get("balance") else None
     opt = torch.optim.AdamW(model.parameters(), lr=t["learning_rate"], weight_decay=t["weight_decay"])
+    scaler = torch.amp.GradScaler("cuda") if args.mixed_precision == "fp16" and device == "cuda" else None
     start = 1
     if args.resume:
         found = sorted(glob.glob(os.path.join(ckpt_dir, "model_epoch_*.pt")))
         if found:
             state = torch.load(found[-1], map_location="cpu", weights_only=False)
             model.load_state_dict(state["model"]); opt.load_state_dict(state["optimizer"])
+            if scaler is not None and "scaler" in state:
+                scaler.load_state_dict(state["scaler"])
             start = state["epoch"] + 1
     epochs = t["num_epochs"]
     began, last = time.time(), 0.0
@@ -98,19 +108,27 @@ def main():
         model.train()
         tick, losses, seen = time.time(), [], 0
         for batch in loader:
-            loss, _ = _step(model, batch, device, n_near)
+            loss, _ = _step(model, batch, device, n_near, args.mixed_precision)
             opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
+            if scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                scaler.step(opt)            # skips the step when the fp16 gradients overflowed
+                scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
             losses.append(loss.item()); seen += len(batch["uuid"])
         line = f"Epoch {epoch:03d}/{epochs:03d} | bce {np.mean(losses):.4f} | lr {lr:.1e} | {seen / (time.time() - tick):.1f} creatures/s"
         if val is not None:
             model.eval()
             with torch.no_grad():
-                stats = [_step(model, collate_fields([val[n]]), device) for n in range(len(val))]
+                stats = [_step(model, collate_fields([val[n]]), device, precision=args.mixed_precision) for n in range(len(val))]
             line += f" | val bce {np.mean([s[0].item() for s in stats]):.4f} acc {np.mean([s[1].item() for s in stats]):.4f}"
-        torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(), "epoch": epoch, "config": cfg},
+        torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(), "epoch": epoch, "config": cfg,
+                    **({"scaler": scaler.state_dict()} if scaler is not None else {})},
                    os.path.join(ckpt_dir, f"model_epoch_{epoch:03d}.pt"))
         print(line, flush=True)
         last = time.time() - tick
