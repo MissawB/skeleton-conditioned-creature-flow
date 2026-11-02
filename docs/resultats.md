@@ -475,3 +475,54 @@ En génération sur 200 créatures de test (rigs étendus) :
 - Sans ses os d'appendice, le modèle fait pire que les modèles entraînés sans eux (`axl_v4` : 52.1 %, base_2h : 57.2 %). Il compte sur ces os pour placer les parties fines.
 - La fusion des chimères ne doit donc jamais perdre un os d'appendice en route.
 - Remède possible si la fusion s'avère fragile : retirer au hasard des os d'appendice à l'entraînement, comme `z_drop_prob` pour le code.
+
+## Champs par os : premier test (essais 1 à 4)
+
+**Idée** : chaque articulation lit, dans son repère local, les points de surface qu'elle possède. Un décodeur partagé en tire un champ d'occupation. Un point de l'espace prend le maximum doux des champs de ses articulations les plus proches. Aucun code ne décrit la créature entière : le squelette porte la forme, et deux parties sur deux os restent deux champs. La surface est extraite par marching cubes. Le plafond est l'occupation exacte du vrai maillage, extraite sur la même grille.
+
+**Essais** (budget de 4, entraînement sur les 2003 créatures, 40 époques, notation sur les 60 créatures de validation) :
+
+| essai | changement | durée | `out>0.02` | `out>0.05` | perdus en tout | perdus loin |
+|---|---|---|---|---|---|---|
+| 1 | hidden 128, code 64 (0,10 M param.) | 13 min | 0.870 | 0.465 | 0.652 | 0.851 |
+| 2 | hidden 384, code 128 (0,86 M) | 70 min | 0.787 | 0.278 | 0.538 | 0.816 |
+| 3 | 8 codes par os lus par attention (0,65 M) | 85 min | 0.825 | 0.367 | 0.553 | 0.819 |
+| **4** | **essai 2 + perte équilibrée** | 71 min | **0.448** | **0.121** | **0.274** | 0.545 |
+| `appendage_v1` | | | 0.595 | 0.157 | 0.246 | 0.289 |
+| plafond | | | 0.070 | 0 | 0.064 | 0.119 |
+
+**Diagnostics** :
+- Essais 1 et 2 : surfaces réelles sans voile, mais gonflées. Décaler le seuil ne fait qu'échanger faux dedans et faux dehors. Le modèle de l'essai 2 apprend une seule créature à 99,5 % : le décodeur et l'union peuvent être nets.
+- Essai 3 : plusieurs codes par os ne changent rien. Le goulot n'était pas le code.
+- Cause du gonflement : l'épaississement (0.008) dépasse l'écart des requêtes proches (0.005). Presque toutes sont étiquetées dedans, et le modèle voit rarement le côté extérieur de la frontière (76 à 86 % d'erreur sur les requêtes dehors à moins de 0.02).
+- Essai 4 : donner le même poids total au dedans et au dehors divise par deux les points générés hors de la surface. Les parties fines s'amincissent et se fragmentent en partie (perdus loin 0.545).
+
+**Évaluation unique de l'essai 4** (60 créatures d'évaluation, avec l'insecte et le robot) :
+
+| | `out>0.02` | `out>0.05` | perdus en tout | perdus loin |
+|---|---|---|---|---|
+| essai 4 | 0.634 ❌ | 0.258 | 0.369 ❌ | 0.558 ❌ |
+| `appendage_v1` | 0.653 | 0.223 | 0.290 | 0.261 |
+| plafond | 0.107 | 0 | 0.084 | 0.095 |
+| but | < 0.25 | | < 0.18 | ≤ 0.2606 |
+
+Coins de la tête du robot (distance au plus proche point généré, but < 0.04) :
+
+| | 8 coins |
+|---|---|
+| réel | 0.024 0.025 0.035 0.035 0.038 0.033 0.044 0.043 |
+| plafond | 0.024 0.016 0.025 0.029 0.021 0.031 0.034 0.032 |
+| essai 4 | 0.028 0.032 0.033 0.028 0.040 0.067 0.043 0.077 |
+| `appendage_v1` | 0.025 0.094 0.100 0.101 0.090 0.079 0.061 0.086 |
+
+**Lecture** :
+- **Aucun but chiffré n'est atteint.** L'essai 4 génère un peu moins hors de la surface qu'`appendage_v1`, mais perd deux fois plus de parties loin du corps.
+- **Le plafond passe tous les buts** : la représentation par os n'est pas le frein, c'est l'apprentissage qui l'est.
+- **Planche** (`docs/axl/plate_fields_eval.png`) :
+  - les deux antennes de l'insecte sont séparées, là où `appendage_v1` les fond en une pointe ;
+  - les tentacules de la pieuvre sont nets et séparés ;
+  - la tête du robot reste une boule bosselée entourée de débris : 6 coins sur 8 sous 0.045, mais pas de cube ;
+  - les ailes de la chauve-souris éclatent en morceaux flottants, et des débris entourent les grosses têtes : la règle « sans morceaux flottants » n'est pas tenue.
+- Calcul : environ 4 h d'entraînement et 12 h de notation sur le GPU local.
+
+![champs par os, évaluation](axl/plate_fields_eval.png)
