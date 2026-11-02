@@ -246,12 +246,13 @@ def _union(ta: np.ndarray, tb: np.ndarray) -> list:
     return sorted(entries, key=lambda e: (e[0], e[2] < 0))
 
 
-def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Child:
+def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p, relative_size: bool = True) -> Child:
     """
     Child skeleton for weight w of A (1 - w of B). Matched chains: union of both parents' arc parameters, positions
     lerped. Virtual chains (unmatched, carrying a matched descendant): present, their other side collapsed on their
     attach, as CharacterMixer's virtual bones. Unmatched chains with their subtrees: shrunk towards their attach as in
-    training (attach + p (joint - attach)), with presence p = presence_curve(weight of their parent). The topology
+    training (attach + p (joint - attach)), with presence p = presence_curve(weight of their parent), the weight taken
+    against the larger of the two (relative_size, the default: the dominant parent's parts stay whole). The topology
     depends only on A and B.
     """
     ca, cb = split_chains(a.parents), split_chains(b.parents)
@@ -328,7 +329,7 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Chil
     presence_a, presence_b = np.ones(len(a.parents), np.float32), np.ones(len(b.parents), np.float32)
     for skel, chains, own, to_child, weight, side in ((a, ca, set(matched) | virtual_a, a2c, w, "a"),
                                                       (b, cb, set(matched.values()) | virtual_b, b2c, 1 - w, "b")):
-        p = float(presence_curve(weight))
+        p = float(presence_curve(min(1.0, weight / max(w, 1 - w)) if relative_size else weight))
         children = _children(skel.parents)
         for k, c in enumerate(chains):
             if k in own or c.parent not in own:          # only the top chain of each unmatched subtree

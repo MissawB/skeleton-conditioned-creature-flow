@@ -139,12 +139,15 @@ class ChildN:
     weights: np.ndarray           # (num_parts, N)
 
 
-def fuse_n(parents: list, w, seed: int = 0, dose: float = DOSE, presence_curve=lambda p: p, union: Union = None) -> ChildN:
+def fuse_n(parents: list, w, seed: int = 0, dose: float = DOSE, presence_curve=lambda p: p, union: Union = None,
+           relative_size: bool = True) -> ChildN:
     """
     Child of N parents. Each joint k moves from its parent joint by s_k sum_i w'_i (pos_i[k] - pos_i[parent]) over the
     parents taking part in it (members and carriers), w' being the weights of its part for this draw, p_k their sum (the
     presence) and s_k = presence_curve(p_k) / p_k: one rule blends shared parts, shrinks the parts of some parents only,
-    and hangs each part on the child's body whatever its own draw.
+    and hangs each part on the child's body whatever its own draw. With relative_size (the default), a part's presence is taken against
+    the largest weight of its draw (capped at 1): the heaviest parent's parts stay whole, the others keep their size
+    relative to it, so that the child does not shrink as parents are added.
     """
     w = np.asarray(w, np.float64)
     if w.sum() <= 0:
@@ -159,12 +162,13 @@ def fuse_n(parents: list, w, seed: int = 0, dose: float = DOSE, presence_curve=l
     for k in range(k_count):                       # fuse adds a joint after its parent
         wk = weights[part[k]] * active[:, k]
         p = float(wk.sum())
+        size = min(1.0, p / weights[part[k]].max()) if relative_size else p
         par = u.parents[k]
-        presence[k] = presence_curve(p) if p > 0 else 0.0
+        presence[k] = presence_curve(size) if p > 0 else 0.0
         if par < 0:
             joints[k] = wk @ u.pos[:, k] / p if p > 0 else u.pos[:, k].mean(0)
         elif p > 0:
-            joints[k] = joints[par] + presence_curve(p) / p * (wk @ (u.pos[:, k] - u.pos[:, par]))
+            joints[k] = joints[par] + presence_curve(size) / p * (wk @ (u.pos[:, k] - u.pos[:, par]))
         else:
             joints[k] = joints[par]
     parent_presence = []

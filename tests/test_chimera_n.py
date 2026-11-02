@@ -159,3 +159,16 @@ def test_parts_mirror_off_centre_and_with_one_sided_toes():
     toes.appendage[14:] = True
     part, mirror = parts_of(union_skeleton([toes]))
     assert mirror[part[6]] == part[8]
+
+
+def test_fuse_n_relative_size_keeps_the_heaviest_parents_parts_whole():
+    skels = [dog(), bird(), insect()]
+    u = union_skeleton(skels)
+    only_dog = (u.role[0] != 0) & (u.role[1] == 0) & (u.role[2] == 0)
+    assert only_dog.any()
+    child = fuse_n(skels, [0.5, 0.25, 0.25], dose=0, relative_size=True)
+    assert np.allclose(child.presence[only_dog], 1.0)
+    assert np.allclose(fuse_n(skels, [0.5, 0.25, 0.25], dose=0, relative_size=False).presence[only_dog], 0.5)
+    assert np.allclose(fuse_n(skels, [0.5, 0.25, 0.25], dose=0).presence[only_dog], 1.0)    # the default
+    bird_wings = np.isin(u.origin[1], [9, 10, 11, 12])
+    assert np.allclose(child.presence[bird_wings], 1.0)     # wings of bird and insect: 0.25 + 0.25 against the 0.5 maximum

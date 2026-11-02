@@ -151,7 +151,7 @@ def _ends_are_the_parents(a, b):
 
 
 def test_fuse_unmatched_part_shrinks_to_its_attach():
-    child = fuse(dog(), bird(), 0.8)
+    child = fuse(dog(), bird(), 0.8, relative_size=False)
     wings = np.isin(child.origin_b, [9, 10, 11, 12]) & child.from_b
     assert wings.sum() == 4 and np.allclose(child.presence[wings], 0.2)
     for k in np.where(wings)[0]:
@@ -161,7 +161,7 @@ def test_fuse_unmatched_part_shrinks_to_its_attach():
         assert np.isclose(np.linalg.norm(child.joints[k] - fused_attach),
                           0.2 * np.linalg.norm(BIRD_JOINTS[b] - BIRD_JOINTS[attach]))
     assert np.allclose(child.presence_b[[9, 10, 11, 12]], 0.2) and np.allclose(np.delete(child.presence_b, [9, 10, 11, 12]), 1)
-    squared = fuse(dog(), bird(), 0.8, presence_curve=lambda p: p ** 2)
+    squared = fuse(dog(), bird(), 0.8, presence_curve=lambda p: p ** 2, relative_size=False)
     assert np.allclose(squared.presence[wings], 0.04)
 
 
@@ -175,7 +175,7 @@ def test_fuse_same_parent_is_identity():
 def test_fuse_single_chain_parent():
     snake = Skeleton(np.array([[0.4, 0, 0], [0.2, 0, 0], [0, 0, 0], [-0.2, 0, 0], [-0.4, 0, 0]]),
                      np.array([-1, 0, 1, 2, 3]), np.zeros(5, bool))
-    child = fuse(snake, dog(), 0.7)
+    child = fuse(snake, dog(), 0.7, relative_size=False)
     assert np.isfinite(child.joints).all() and child.matched == {0: 0}
     assert np.allclose(child.presence_b[1:], 0.3) and child.presence_b[0] == 1
 
@@ -313,3 +313,11 @@ def test_fuse_matches_every_chain_of_a_parent_with_itself():
         s = Skeleton(_random_joints(parents, rng), parents, rng.random(n) < 0.3)
         child = fuse(s, s, 0.5)
         assert len(child.parents) == n and len(child.matched) == len(split_chains(parents))
+
+
+def test_fuse_relative_size_is_the_default():
+    child = fuse(dog(), bird(), 0.8)
+    wings = np.isin(child.origin_b, [9, 10, 11, 12]) & child.from_b
+    assert np.allclose(child.presence[wings], 0.25)                     # 0.2 against the 0.8 of the dog
+    assert np.allclose(fuse(dog(), bird(), 0.5).presence[wings], 1.0)
+    assert np.allclose(fuse(dog(), bird(), 1.0).presence[wings], 0.0)
