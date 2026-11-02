@@ -115,3 +115,118 @@ def match_chains(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost: f
                 matched[ra[r]] = rb[c]
                 queue.append((ra[r], rb[c]))
     return matched
+
+
+@dataclass
+class Child:
+    joints: np.ndarray        # (K, 3)
+    parents: np.ndarray       # (K,)
+    presence: np.ndarray      # (K,) float32
+    origin_a: np.ndarray      # (K,) joint of A standing exactly here at w = 1, or -1
+    origin_b: np.ndarray      # (K,) joint of B standing exactly here at w = 0, or -1
+    presence_a: np.ndarray    # (J_A,) presence of each joint of A in the child
+    presence_b: np.ndarray    # (J_B,)
+    matched: dict             # chain of A -> chain of B
+    from_a: np.ndarray        # (K,) joint of an unmatched part of A
+    from_b: np.ndarray        # (K,) joint of an unmatched part of B
+
+
+MERGE_EPS = 1e-3      # arc parameters of A and B closer than this make one joint of the child
+
+
+def arc_params(points: np.ndarray) -> np.ndarray:
+    """Normalised cumulative arc length of a polyline, in [0, 1]; evenly spread when the polyline has no length."""
+    if len(points) < 2:
+        return np.zeros(len(points))
+    cum = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
+    return cum / cum[-1] if cum[-1] > 1e-12 else np.linspace(0.0, 1.0, len(points))
+
+
+def _at(line: np.ndarray, params: np.ndarray, t: float) -> np.ndarray:
+    if len(line) == 1:
+        return line[0]
+    k = int(np.clip(np.searchsorted(params, t, side="right") - 1, 0, len(line) - 2))
+    seg = params[k + 1] - params[k]
+    if t <= params[k] or seg <= 1e-12:
+        return line[k]
+    if t >= params[k + 1]:
+        return line[k + 1]
+    return line[k] + (t - params[k]) / seg * (line[k + 1] - line[k])
+
+
+def _line(skel: Skeleton, c: Chain) -> tuple:
+    """Polyline of a chain (attach joint first unless root) and the arc parameters of its nodes."""
+    if c.attach < 0:
+        line = skel.joints[c.nodes]
+        t = arc_params(line)
+        return line, t, t
+    line = np.concatenate([skel.joints[[c.attach]], skel.joints[c.nodes]])
+    t = arc_params(line)
+    return line, t, t[1:]
+
+
+def _union(ta: np.ndarray, tb: np.ndarray) -> list:
+    """(t, joint index in the A chain or -1, in the B chain or -1), sorted; a B parameter close to a free A one merges."""
+    entries = [[t, k, -1] for k, t in enumerate(ta)]
+    for k, t in enumerate(tb):
+        free = [e for e in entries if e[2] < 0 and e[1] >= 0 and abs(e[0] - t) < MERGE_EPS]
+        if free:
+            min(free, key=lambda e: abs(e[0] - t))[2] = k
+        else:
+            entries.append([t, -1, k])
+    return sorted(entries, key=lambda e: (e[0], e[1] < 0))
+
+
+def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Child:
+    """
+    Child skeleton for weight w of A (1 - w of B). Matched chains: union of both parents' arc parameters, positions
+    lerped. Unmatched chains with their subtrees: shrunk towards their attach as in training (attach + p (joint - attach)),
+    with presence p = presence_curve(weight of their parent). The topology depends only on A and B.
+    """
+    ca, cb = split_chains(a.parents), split_chains(b.parents)
+    matched = match_chains(a, ca, b, cb)
+    joints, parents, presence, origin_a, origin_b, from_a, from_b = [], [], [], [], [], [], []
+    a2c, b2c = {}, {}
+
+    def add(x, parent, p, oa, ob, fa=False, fb=False):
+        joints.append(x); parents.append(parent); presence.append(p)
+        origin_a.append(oa); origin_b.append(ob); from_a.append(fa); from_b.append(fb)
+        return len(joints) - 1
+
+    for i, c in enumerate(ca):                         # breadth first: a matched chain's parent chain comes first
+        if i not in matched:
+            continue
+        d = cb[matched[i]]
+        line_a, ta, na = _line(a, c)
+        line_b, tb, nb = _line(b, d)
+        parent = a2c[c.attach] if c.attach >= 0 else -1
+        for t, ka, kb in _union(na, nb):
+            x = w * _at(line_a, ta, t) + (1 - w) * _at(line_b, tb, t)
+            ja, jb = (int(c.nodes[ka]) if ka >= 0 else -1), (int(d.nodes[kb]) if kb >= 0 else -1)
+            parent = add(x, parent, 1.0, ja, jb)
+            if ja >= 0:
+                a2c[ja] = parent
+            if jb >= 0:
+                b2c[jb] = parent
+
+    presence_a, presence_b = np.ones(len(a.parents), np.float32), np.ones(len(b.parents), np.float32)
+    joints_arr = lambda: np.array(joints)
+    for skel, chains, own, to_child, weight, side in ((a, ca, set(matched), a2c, w, "a"),
+                                                      (b, cb, set(matched.values()), b2c, 1 - w, "b")):
+        p = float(presence_curve(weight))
+        children = _children(skel.parents)
+        for k, c in enumerate(chains):
+            if k in own or c.parent not in own:          # only the top chain of each unmatched subtree
+                continue
+            anchor = joints_arr()[to_child[c.attach]]
+            stack = [int(c.nodes[0])]
+            while stack:
+                j = stack.pop(0)
+                x = anchor + p * (skel.joints[j] - skel.joints[c.attach])
+                to_child[j] = add(x, to_child[int(skel.parents[j])], p, j if side == "a" else -1,
+                                  j if side == "b" else -1, side == "a", side == "b")
+                (presence_a if side == "a" else presence_b)[j] = p
+                stack.extend(children[j])
+    return Child(np.array(joints), np.array(parents, np.int64), np.array(presence, np.float32),
+                 np.array(origin_a, np.int64), np.array(origin_b, np.int64), presence_a, presence_b, matched,
+                 np.array(from_a), np.array(from_b))

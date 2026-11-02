@@ -1,5 +1,5 @@
 import numpy as np
-from data.axl.chimera import Skeleton, chain_features, match_chains, split_chains
+from data.axl.chimera import Skeleton, arc_params, chain_features, fuse, match_chains, split_chains
 
 # root 0 -> spine 1 -> neck 2 -> head 3 ; root 0 -> tail 4 -> 5 ;
 # legs: 1 -> 6 -> 7 (front L, z>0), 1 -> 8 -> 9 (front R), 0 -> 10 -> 11 (hind L), 0 -> 12 -> 13 (hind R)
@@ -109,3 +109,78 @@ def test_match_appendage_only_with_appendage():
     ca, cb, m = _match(dog(), dog(flags))
     leg = nodes_of(ca).index((6, 7))
     assert leg not in m
+
+
+def _distance_to_bones(x, skel):
+    best = np.inf
+    for k, p in enumerate(skel.parents):
+        if p < 0:
+            continue
+        a, b = skel.joints[p], skel.joints[k]
+        t = np.clip(np.dot(x - a, b - a) / max(np.dot(b - a, b - a), 1e-12), 0, 1)
+        best = min(best, np.linalg.norm(x - (a + t * (b - a))))
+    return best
+
+
+def test_arc_params_with_zero_length_bone():
+    t = arc_params(np.array([[0, 0, 0], [0, 0, 0], [1, 0, 0]], float))
+    assert np.isfinite(t).all() and t[0] == 0 and t[-1] == 1 and (np.diff(t) >= 0).all()
+    assert np.allclose(arc_params(np.zeros((3, 3))), [0, 0.5, 1])
+
+
+def test_fuse_topology_does_not_depend_on_w():
+    children = [fuse(dog(), bird(), w) for w in (0.0, 0.3, 1.0)]
+    assert all(np.array_equal(c.parents, children[0].parents) for c in children)
+    assert all(np.isfinite(c.joints).all() for c in children)
+
+
+def test_fuse_ends_are_the_parents():
+    for w, own, other, origin, other_origin in ((1.0, dog(), bird(), "origin_a", "origin_b"),
+                                                 (0.0, bird(), dog(), "origin_b", "origin_a")):
+        child = fuse(dog(), bird(), w)
+        o = getattr(child, origin)
+        assert np.allclose(child.joints[o >= 0], own.joints[o[o >= 0]], atol=1e-6)
+        assert set(o[o >= 0].tolist()) == set(range(len(own.parents)))
+        foreign = o < 0
+        assert (child.presence[foreign & (child.presence < 1)] == 0).all()
+        for x in child.joints[foreign & (child.presence > 0)]:
+            assert _distance_to_bones(x, own) < 1e-6
+
+
+def test_fuse_unmatched_part_shrinks_to_its_attach():
+    child = fuse(dog(), bird(), 0.8)
+    wings = np.isin(child.origin_b, [9, 10, 11, 12]) & child.from_b
+    assert wings.sum() == 4 and np.allclose(child.presence[wings], 0.2)
+    for k in np.where(wings)[0]:
+        b = child.origin_b[k]
+        attach = 1                                     # the wings hang from the bird's spine joint
+        fused_attach = child.joints[np.where(child.origin_b == attach)[0][0]]
+        assert np.isclose(np.linalg.norm(child.joints[k] - fused_attach),
+                          0.2 * np.linalg.norm(BIRD_JOINTS[b] - BIRD_JOINTS[attach]))
+    assert np.allclose(child.presence_b[[9, 10, 11, 12]], 0.2) and np.allclose(np.delete(child.presence_b, [9, 10, 11, 12]), 1)
+    squared = fuse(dog(), bird(), 0.8, presence_curve=lambda p: p ** 2)
+    assert np.allclose(squared.presence[wings], 0.04)
+
+
+def test_fuse_same_parent_is_identity():
+    for w in (0.0, 0.4, 1.0):
+        child = fuse(dog(), dog(), w)
+        assert len(child.parents) == 14 and (child.origin_a >= 0).all()
+        assert np.allclose(child.joints, DOG_JOINTS[child.origin_a]) and (child.presence == 1).all()
+
+
+def test_fuse_single_chain_parent():
+    snake = Skeleton(np.array([[0.4, 0, 0], [0.2, 0, 0], [0, 0, 0], [-0.2, 0, 0], [-0.4, 0, 0]]),
+                     np.array([-1, 0, 1, 2, 3]), np.zeros(5, bool))
+    child = fuse(snake, dog(), 0.7)
+    assert np.isfinite(child.joints).all() and child.matched == {0: 0}
+    assert np.allclose(child.presence_b[1:], 0.3) and child.presence_b[0] == 1
+
+
+def test_fuse_keeps_appendage_bones():
+    flags = np.zeros(13, bool)
+    flags[[9, 10, 11, 12]] = True
+    b = bird()
+    b.appendage = flags
+    child = fuse(dog(), b, 0.5)
+    assert set(np.where(flags)[0]) <= set(child.origin_b.tolist())
