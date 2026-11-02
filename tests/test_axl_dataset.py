@@ -77,3 +77,17 @@ def test_joint_names_are_read_from_the_shard(tmp_path):
     ds = AXLDataset(str(_cache(tmp_path)), "train", augment=False)
     i = list(ds.uuids).index("stick")
     assert ds.joint_names(i) == ["j0", "j1"]
+
+
+def test_deformed_applies_the_given_params(tmp_path):
+    from data.axl.augment import DeformParams
+    ds = AXLDataset(str(_cache(tmp_path)), "train", num_points=256, augment=False)
+    quad = list(ds.uuids).index("quad")
+    rest = ds.deformed(quad, np.random.default_rng(0))
+    same = ds.deformed(quad, np.random.default_rng(0), params=DeformParams.identity(35))
+    assert np.allclose(same["points"], rest["points"], atol=1e-5) and same["keep"].all()
+    params = DeformParams.identity(35)
+    tail = [j for j in range(35) if j > 0 and PARENT_INDICES[j] == 0][-1]
+    params.presence[tail] = 0.0
+    gone = ds.deformed(quad, np.random.default_rng(0), params=params)
+    assert gone["presence"][tail] == 0 and not gone["keep"].all() and gone["keep"].any()

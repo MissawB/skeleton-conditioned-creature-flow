@@ -526,3 +526,38 @@ Coins de la tête du robot (distance au plus proche point généré, but < 0.04)
 - Calcul : environ 4 h d'entraînement et 12 h de notation sur le GPU local.
 
 ![champs par os, évaluation](axl/plate_fields_eval.png)
+
+## Présence d'une partie : la charnière des chimères, mesurée seule
+
+**Question** : le mécanisme de présence de `CreatureDiT` (biais `log(presence)` sur les clés, sous-arbres rétrécis à l'entraînement) fait-il vraiment disparaître une partie quand sa présence tombe à 0 ? Il n'avait jamais été vu seul.
+
+**Protocole** (`scripts/measure_presence.py`, modèle `appendage_v1`) :
+- les 60 créatures d'évaluation ; sur chacune, le sous-arbre qui possède le plus de points parmi ceux que l'entraînement peut effacer (au plus un tiers des articulations) ;
+- présence 1 ; 0.8 ; 0.6 ; 0.4 ; 0.2 ; 0.1 ; 0, avec le même bruit à chaque niveau et 8192 points ;
+- la référence est le vrai nuage rétréci exactement comme à l'entraînement (`data/axl/augment.py`) ;
+- trois codes z : celui de la **créature entière** (ce que donnera un parent de chimère), celui lu sur le **nuage rétréci** (comme à l'entraînement), et **aucun** code.
+
+Mesures : points générés à plus de 0.05 de la surface attendue ; part de la partie dans le nuage, rapport généré / attendu ; résidu (points hors de la surface attendue dont le point réel le plus proche, au repos, appartient à la partie) ; saut de Chamfer entre deux niveaux successifs.
+
+| code z | `out>0.05` à 1 → 0.6 → 0.2 → 0 | part générée / attendue à 0.6 / 0.2 | résidu à 1 → 0 | créatures avec plus de 5 % de résidu en plus à 0 |
+|---|---|---|---|---|
+| créature entière | 23 % → 32 % → 41 % → **44 %** | 1.76 / 2.73 | 13.1 % → 15.2 % | **38 %** (pire : +56 points) |
+| nuage rétréci | 23 % → 23 % → 25 % → **26 %** | 1.26 / 1.38 | 13.1 % → **3.2 %** | 0 % |
+| aucun | 31 % → 31 % → 32 % → 33 % | 1.39 / 1.70 | 13.6 % → 5.7 % | 3 % |
+
+Aucun saut brusque dans aucun mode : le plus grand saut d'une créature ne dépasse jamais 3 fois son saut médian.
+
+**Lecture** :
+- **Le mécanisme de présence fonctionne.** Avec un code cohérent, la partie rétrécit puis disparaît sans laisser de masse, et le voile ne grandit presque pas (23 % → 26 %). Planche : `docs/axl/presence_faded.png`. La tête cubique du robot, la jambe de l'humanoïde et les têtes de 4d4e06ae et de l'éléphant s'effacent proprement.
+- **C'est le code de la créature entière qui fait revenir la partie.** Il « réclame » la tête ou la jambe, et le modèle la fait pousser sans os : têtes en boule à présence 0, moignon de jambe (`docs/axl/presence.png`). Les os d'appendice s'effacent encore plus mal (51 % hors surface à 0, contre 30 % pour les os du rig d'origine).
+- **La partie rétrécit moins que prévu** même avec un code cohérent (1.26 à 1.38 fois trop de points à 0.6 et 0.2), mais elle reste au bon endroit.
+
+**Conséquence pour les chimères** : un parent ne peut pas donner son code tel quel pour les parties qu'il perd. Pistes :
+1. lire le code de chaque parent sur son nuage **privé des parties qui s'effacent dans la fusion** (rétrécies à leur présence), ce qui reproduit le mode « nuage rétréci » mesuré ici ;
+2. ou réduire le poids du code des parents (le mode sans code s'efface correctement, au prix de 7 points de voile) ;
+3. ou, à l'entraînement, lire parfois le code sur le nuage **non** rétréci, pour apprendre au squelette à primer sur le code.
+
+La piste 1 ne demande aucun entraînement : c'est la première à essayer dans le prototype de fusion.
+
+![présence, code de la créature entière](axl/presence.png)
+![présence, code lu sur le nuage rétréci](axl/presence_faded.png)

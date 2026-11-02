@@ -7,7 +7,7 @@ from typing import Optional
 import numpy as np
 import torch
 from torch.utils.data import Dataset
-from data.axl.augment import AugmentConfig, deform, keep_mask, random_params, resample
+from data.axl.augment import AugmentConfig, DeformParams, deform, keep_mask, random_params, resample
 
 GROUP_IDS = {"animal": 0, "humanoid": 1}
 PAD_PARENT = -2
@@ -151,10 +151,12 @@ class AXLDataset(Dataset):
                 self._names[s] = json.loads(str(shard["names"]))
         return self._names[s]
 
-    def deformed(self, i: int, rng: np.random.Generator, augment: Optional[bool] = None) -> dict:
+    def deformed(self, i: int, rng: np.random.Generator, augment: Optional[bool] = None,
+                 params: Optional[DeformParams] = None) -> dict:
         """
         Dense cloud of creature i before resampling: augmented (skinned) unless augment (default self.augment) is off, with the
-        surface each point now stands for (area) and the points of removed parts masked out (keep).
+        surface each point now stands for (area) and the points of removed parts masked out (keep). Given params (over the
+        extended rig when there is an annex) replace the random draw, whatever augment says.
         """
         s, k = self._index[i]
         meta, arrays = self._meta[s], self._shard_arrays(s)
@@ -177,7 +179,7 @@ class AXLDataset(Dataset):
             appendage[moved] = True
         rest_joints, applied = joints, None
 
-        if self.augment if augment is None else augment:
+        if params is not None or (self.augment if augment is None else augment):
             skin_idx = np.asarray(arrays["skin_idx"][p0:p1]).astype(np.int64)
             skin_w = np.asarray(arrays["skin_w"][p0:p1], dtype=np.float32)
             if appendage.any():
@@ -185,7 +187,8 @@ class AXLDataset(Dataset):
                 skin_idx[moved], skin_w[moved] = 0, 0.0
                 skin_idx[moved, 0], skin_w[moved, 0] = owner, 1.0
             skin_w /= np.maximum(skin_w.sum(1, keepdims=True), 1e-6)
-            params = random_params(parents, rng, self.augment_cfg)
+            if params is None:
+                params = random_params(parents, rng, self.augment_cfg)
             kept = keep_mask(points, skin_idx, skin_w, joints, parents, params.presence)
             if kept.any():
                 points, joints, area = deform(points, skin_idx, skin_w, joints, parents, params)
