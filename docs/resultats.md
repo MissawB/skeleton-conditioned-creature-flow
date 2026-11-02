@@ -561,3 +561,35 @@ La piste 1 ne demande aucun entraînement : c'est la première à essayer dans l
 
 ![présence, code de la créature entière](axl/presence.png)
 ![présence, code lu sur le nuage rétréci](axl/presence_faded.png)
+
+## Premières chimères : fusion des squelettes
+
+Prototype de l'étape 3, sans aucun entraînement, sur `appendage_v1` (conception : `docs/superpowers/specs/2026-11-02-fusion-squelettes-design.md`).
+
+**Protocole** (`data/axl/chimera.py`, `scripts/chimera_plates.py`) :
+- six couples très contrastés du jeu de test, choisis à l'œil sur les planches de candidats (`docs/axl/chimera_candidates_*.png`) : chien–oiseau, éléphant–crocodile, girafe–poisson, rat–abeille, loup–fée ailée, mouton–serpent de mer ;
+- les squelettes étendus (os d'appendice compris) sont découpés en chaînes, puis appariés depuis la racine (hongrois avec option « non appariée » et règles dures : sol avec sol, appendice avec appendice, pas de croisement gauche/droite). L'appariement peut descendre de deux niveaux à travers le tronc ; une chaîne de tronc ainsi sautée reste présente (os « virtuel » à la CharacterMixer) ;
+- chaînes appariées : union des paramètres d'arc des deux parents et interpolation ; parties propres à un parent : présence = son poids, rétrécies vers leur attache comme à l'entraînement ;
+- code de chaque parent lu sur son nuage **après effacement de ses parties propres**, codes mélangés et renormalisés ; même bruit pour tous les poids ; 8192 points ;
+- poids de 1 à 0 par pas de 0.1. Part perçue de A : `d_B / (d_A + d_B)`, d étant la distance de Chamfer de l'enfant au parent généré sur son vrai squelette.
+
+| couple | articulations A / B / enfant | part de A à 80/20 · 50/50 · 20/80 | plus grand saut / saut médian | écart dû à la densification A / B (écart entre parents) | fusion | génération |
+|---|---|---|---|---|---|---|
+| chien–oiseau | 46 / 62 / 101 | 0.75 · 0.51 · 0.33 | 1.4 | 0.020 / 0.041 (0.221) | 8 ms | 1.9 s |
+| éléphant–crocodile | 68 / 67 / 130 | 0.70 · 0.56 · 0.31 | 1.3 | 0.024 / 0.036 (0.226) | 8 ms | 1.9 s |
+| girafe–poisson | 37 / 38 / 71 | 0.83 · 0.53 · 0.17 | 1.2 | 0.006 / 0.023 (0.369) | 4 ms | 1.9 s |
+| rat–abeille | 35 / 95 / 124 | 0.82 · 0.60 · 0.24 | 1.2 | 0.018 / 0.028 (0.361) | 7 ms | 1.9 s |
+| loup–fée ailée | 31 / 66 / 92 | 0.87 · 0.55 · 0.15 | 1.1 | 0.037 / 0.021 (0.556) | 5 ms | 1.9 s |
+| mouton–serpent de mer | 59 / 65 / 119 | 0.62 · 0.43 · 0.21 | 1.6 | 0.039 / 0.032 (0.335) | 8 ms | 1.9 s |
+
+(Génération sur le GPU local, 8192 points, 10 pas d'Euler.)
+
+**Lecture** :
+- **Le curseur est continu** : aucun saut, le plus grand pas ne dépasse jamais 1.6 fois le pas médian du couple. La topologie de l'enfant ne change pas avec le poids, c'était le but.
+- **Les pourcentages sont respectés** : la part perçue monte régulièrement avec le poids, et 80/20 reste nettement du côté du parent majoritaire (0.62 à 0.87). L'anti-but « 90/10 donne 50/50 » n'apparaît pas ; seul le mouton est un peu tiré vers le serpent (0.62 à 80/20).
+- **La densification du squelette gêne peu** : générer un parent sur le squelette de l'enfant à 100 % plutôt que sur son vrai squelette ne change la forme que de 0.006 à 0.041, contre 0.22 à 0.56 entre les deux parents.
+- **La colonne sans code ressemble beaucoup à l'enfant avec code** : à ce stade, c'est le squelette fusionné qui fait la chimère.
+- **Planche** : à 80/20, le chien reste un chien, les parties de l'oiseau ne sont que de petits os rouges ; la girafe se couche progressivement en poisson ; le rat prend les ailes de l'abeille. Les couples quadrupède–bipède (loup–fée) ou à peu de chaînes communes (éléphant–crocodile, mouton–serpent : 51 à 61 articulations non appariées sur 60 à 70) ressemblent davantage à un parent qui s'efface pendant que l'autre pousse qu'à une vraie fusion des traits. C'est le point à juger.
+- La fusion prend 4 à 8 ms : elle tiendra dans la visionneuse.
+
+![chimères](axl/chimera.png)
