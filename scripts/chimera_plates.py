@@ -72,6 +72,42 @@ def generate_child(fm, joints: np.ndarray, parents: np.ndarray, presence: np.nda
                      num_points=num_points, generator=g)[1][0].float().cpu()
 
 
+def _side_view(ax, x, title, color=None):
+    """Side view (forward +X to the right, up +Y), coloured by depth."""
+    ax.scatter(x[:, 0], x[:, 1], s=0.3, c=x[:, 2] if color is None else color, cmap="viridis", linewidths=0)
+    ax.set_xlim(-1, 1); ax.set_ylim(-1, 1); ax.set_aspect("equal"); ax.set_xticks([]); ax.set_yticks([])
+    ax.set_title(title, fontsize=6)
+
+
+def candidates(ds, out: str, per_set: int = 48):
+    """Plate of the test creatures with a wing joint, then of the animals with at least 4 chains on the ground."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from data.axl.chimera import chain_features, split_chains
+    winged, walkers = [], []
+    for i in range(len(ds)):
+        if any("wing" in n.lower() for n in ds.joint_names(i)):
+            winged.append(i)
+        elif ds.groups[i] == "animal":
+            skel = skeleton_of(ds, i)
+            if sum(f["ground"] for f in chain_features(skel, split_chains(skel.parents))) >= 4:
+                walkers.append(i)
+    print(f"{len(winged)} with a wing joint, {len(walkers)} animals with 4+ chains on the ground")
+    for name, chosen in (("wings", winged[:per_set]), ("walkers", walkers[:per_set])):
+        cols = 8
+        rows = max(1, (len(chosen) + cols - 1) // cols)
+        fig, axes = plt.subplots(rows, cols, figsize=(1.6 * cols, 1.6 * rows), squeeze=False)
+        for ax in axes.flat:
+            ax.axis("off")
+        for ax, i in zip(axes.flat, chosen):
+            ax.axis("on")
+            raw = ds.deformed(i, np.random.default_rng(0), augment=False)
+            _side_view(ax, raw["points"][::4], f"{i} {str(ds.uuids[i])[:8]} {ds.groups[i]}")
+        fig.tight_layout(); fig.savefig(f"{out}_candidates_{name}.png", dpi=90); plt.close(fig)
+    print(f"{out}_candidates_wings.png, {out}_candidates_walkers.png")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/appendage_config.yaml")
@@ -79,7 +115,111 @@ def main():
     parser.add_argument("--points", type=int, default=8192)
     parser.add_argument("--candidates", action="store_true", help="plate of test creatures to choose the couples from")
     parser.add_argument("--out", default="docs/axl/chimera")
-    parser.parse_args()
+    args = parser.parse_args()
+    import yaml
+    from data.axl.dataset import AXLDataset
+    with open(args.config, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    ds = AXLDataset(cfg["data"]["cache_dir"], "test", num_points=args.points, augment=False,
+                    appendages=cfg["data"].get("appendages", False), oversample=cfg["data"].get("oversample", 1.0))
+    if args.candidates:
+        candidates(ds, args.out)
+        return
+    import json
+    import time
+    from data.axl.chimera import fuse
+    from scripts.evaluate_axl import load_flow
+    from scripts.parts_plates import chamfer
+    torch.manual_seed(0)
+    fm = load_flow(cfg, args.checkpoint, _device)
+    index = {str(u): k for k, u in enumerate(ds.uuids)}
+
+    def code(cloud):
+        return fm.encode(torch.from_numpy(np.ascontiguousarray(cloud, dtype=np.float32))[None].to(_device))
+
+    results, plate = [], []
+    for n, (ua, ub, la, lb) in enumerate(COUPLES):
+        ia, ib = index[ua], index[ub]
+        a, b = skeleton_of(ds, ia), skeleton_of(ds, ib)
+        gen_a = generate_child(fm, a.joints, a.parents, np.ones(len(a.parents)),
+                               code(ds.encoder_cloud(ia, 2048, np.random.default_rng(n))), n, args.points)
+        gen_b = generate_child(fm, b.joints, b.parents, np.ones(len(b.parents)),
+                               code(ds.encoder_cloud(ib, 2048, np.random.default_rng(n))), n, args.points)
+        gens, children, shares, fuse_ms, gen_s = {}, {}, {}, [], []
+        for w in WEIGHTS:
+            start = time.perf_counter()
+            child = fuse(a, b, w)
+            fuse_ms.append(1000 * (time.perf_counter() - start))
+            z = blend_codes(code(faded_cloud(ds, ia, child.presence_a, 2048, np.random.default_rng(n))),
+                            code(faded_cloud(ds, ib, child.presence_b, 2048, np.random.default_rng(n))), w)
+            start = time.perf_counter()
+            gens[w] = generate_child(fm, child.joints, child.parents, child.presence, z, n, args.points)
+            gen_s.append(time.perf_counter() - start)
+            children[w], shares[w] = child, perceived_share(gens[w], gen_a, gen_b)
+        half = children[0.5]
+        no_code = generate_child(fm, half.joints, half.parents, half.presence, None, n, args.points)
+        unmatched_a = sorted({int(j) for j in half.origin_a[half.from_a]})
+        unmatched_b = sorted({int(j) for j in half.origin_b[half.from_b]})
+        results.append({"a": ua, "b": ub, "labels": [la, lb], "joints": [len(a.parents), len(b.parents), len(half.parents)],
+                        "unmatched_joints_a": unmatched_a, "unmatched_joints_b": unmatched_b,
+                        "share": {f"{w:.1f}": s for w, s in shares.items()},
+                        "continuity": continuity([gens[w] for w in WEIGHTS]),
+                        "densify_gap_a": chamfer(gens[1.0], gen_a), "densify_gap_b": chamfer(gens[0.0], gen_b),
+                        "parent_gap": chamfer(gen_a, gen_b),
+                        "fuse_ms": float(np.median(fuse_ms)), "generate_s": float(np.median(gen_s))})
+        plate.append((la, lb, gen_a, gen_b, {w: (gens[w], children[w]) for w in PLATE_WEIGHTS}, (no_code, half)))
+        r = results[-1]
+        print(f"{la}-{lb}: joints {r['joints']}, share 0.8/0.5/0.2 = {shares[0.8]:.2f}/{shares[0.5]:.2f}/{shares[0.2]:.2f}, "
+              f"max step / median {r['continuity']['max_over_median']:.1f}, densify gaps {r['densify_gap_a']:.4f}/"
+              f"{r['densify_gap_b']:.4f} (parents {r['parent_gap']:.4f}), fuse {r['fuse_ms']:.0f} ms, "
+              f"generate {r['generate_s']:.2f} s", flush=True)
+
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    with open(f"{args.out}.json", "w", encoding="utf-8") as f:
+        json.dump({"checkpoint": args.checkpoint, "points": args.points, "couples": results}, f, indent=1)
+    draw_plate(plate, f"{args.out}.png")
+    print(f"{args.out}.json, {args.out}.png")
+
+
+# Test-set couples chosen on docs/axl/chimera_candidates_*.png (first: a quadruped and a bird)
+COUPLES = [
+    ("0d5858a8-3c92-598a-b55c-27d2198fc48a", "99d60a4b-5f2c-5baa-9a15-5aa5b5aedf4e", "chien", "oiseau"),
+    ("6e6920f4-4291-5bd6-9259-dbab3e770683", "2957e37e7f6a40809717f79033d824d3", "éléphant", "crocodile"),
+    ("ad497d63-d42a-5ebf-bf68-0d02273ca768", "60d8d0b6-0d9b-5609-996c-a258fec972f0", "girafe", "poisson"),
+    ("fa41b2d8-42d7-5afb-8b7e-0ca58656ff00", "8d965d3b-d4e0-5c46-b8a6-0204eb63ee28", "rat", "abeille"),
+    ("d3ea521c69a34307b0c149864031520c", "fdf7dd8a-9f9a-595c-8eef-7b93347ae2a5", "loup", "fée ailée"),
+    ("8fd5b28b-0fc0-5015-84a5-4d504c2de0de", "149af3d8-6d7f-5c2b-8356-ffe547d17c06", "mouton", "serpent de mer"),
+]
+WEIGHTS = tuple(round(1 - 0.1 * k, 1) for k in range(11))
+PLATE_WEIGHTS = (1.0, 0.8, 0.5, 0.2, 0.0)
+
+
+def _bones(ax, child):
+    """The child's skeleton over its cloud: grey matched, blue unmatched parts of A, red of B, width by presence."""
+    for k, p in enumerate(child.parents):
+        if p < 0 or child.presence[k] <= 0:
+            continue
+        color = "tab:blue" if child.from_a[k] else "tab:red" if child.from_b[k] else "0.35"
+        seg = child.joints[[p, k]]
+        ax.plot(seg[:, 0], seg[:, 1], color=color, linewidth=0.3 + 1.2 * float(child.presence[k]), alpha=0.8)
+
+
+def draw_plate(plate: list, path: str):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    cols = 3 + len(PLATE_WEIGHTS)
+    fig, axes = plt.subplots(len(plate), cols, figsize=(2.0 * cols, 2.0 * len(plate)), squeeze=False)
+    for r, (la, lb, gen_a, gen_b, gens, (no_code, half)) in enumerate(plate):
+        _side_view(axes[r, 0], gen_a.numpy(), f"{la} (vrai squelette)")
+        for c, w in enumerate(PLATE_WEIGHTS):
+            x, child = gens[w]
+            _side_view(axes[r, 1 + c], x.numpy(), f"{round(100 * w)} % {la} / {round(100 * (1 - w))} % {lb}")
+            _bones(axes[r, 1 + c], child)
+        _side_view(axes[r, cols - 2], gen_b.numpy(), f"{lb} (vrai squelette)")
+        _side_view(axes[r, cols - 1], no_code.numpy(), "50/50 sans code")
+        _bones(axes[r, cols - 1], half)
+    fig.tight_layout(); fig.savefig(path, dpi=90); plt.close(fig)
 
 
 if __name__ == "__main__":
