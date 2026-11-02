@@ -148,3 +148,14 @@ def test_fuse_n_random_trees():
             child = fuse_n(skels, np.eye(3)[i], union=u)
             here = child.origin[i] >= 0
             assert np.allclose(child.joints[here], skels[i].joints[child.origin[i][here]], atol=1e-6)
+
+
+def test_parts_mirror_off_centre_and_with_one_sided_toes():
+    shifted = dog()
+    shifted.joints[:, 2] += 0.3
+    part, mirror = parts_of(union_skeleton([shifted]))
+    assert mirror[part[6]] == part[8] and mirror[part[10]] == part[12]
+    toes = _dog_with([7, 7], np.array([[0.6, -1.05, 0.25], [0.6, -1.05, 0.15]]))
+    toes.appendage[14:] = True
+    part, mirror = parts_of(union_skeleton([toes]))
+    assert mirror[part[6]] == part[8]

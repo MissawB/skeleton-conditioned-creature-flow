@@ -303,3 +303,13 @@ def test_fuse_exposes_roles_and_sources():
         assert (child.role_a[child.from_b] == ABSENT).all() and (child.role_b[child.from_a] == ABSENT).all()
     child = fuse(dog2(), bird2(), 0.3)
     assert (child.role_b[child.origin_a == 2] == CARRIER).all()      # the dog2 chest chain is virtual (spineA matches the bird chest)
+
+
+def test_fuse_matches_every_chain_of_a_parent_with_itself():
+    rng = np.random.default_rng(4)
+    for _ in range(300):
+        n = int(rng.integers(2, 40))
+        parents = np.array([-1] + [int(rng.integers(0, k)) for k in range(1, n)])
+        s = Skeleton(_random_joints(parents, rng), parents, rng.random(n) < 0.3)
+        child = fuse(s, s, 0.5)
+        assert len(child.parents) == n and len(child.matched) == len(split_chains(parents))

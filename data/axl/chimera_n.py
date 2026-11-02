@@ -93,15 +93,26 @@ def parts_of(u: Union) -> tuple:
             j = stack.pop()
             part[j] = pid
             stack.extend(children[j])
+    # Mirror parts: the main chain of each (its first chain, appendage joints left out so one-sided toes do not count)
+    # reflected through the plane halfway between the two attach joints, which need not be the z = 0 plane
     mirror = list(range(len(groups) + 1))
-    centres = [u.reference[part == pid].mean(0) for pid in range(len(groups) + 1)]
-    attach = [None] + [u.parents[chains[g[0]].nodes[0]] if len(g) == 1 else None for g in groups]
+    attach, centre = [None], [None]
+    for g in groups:
+        top = chains[g[0]]
+        main = [j for j in top.nodes if not u.appendage[j]] or list(top.nodes)
+        attach.append(int(u.parents[top.nodes[0]]) if len(g) == 1 else None)
+        centre.append(u.reference[main].mean(0))
     for x in range(1, len(groups) + 1):
         for y in range(x + 1, len(groups) + 1):
-            if mirror[x] != x or mirror[y] != y or attach[x] is None or attach[x] != attach[y]:
+            if mirror[x] != x or mirror[y] != y or attach[x] is None or attach[y] is None:
                 continue
-            if centres[x][2] * centres[y][2] < 0 and min(abs(centres[x][2]), abs(centres[y][2])) > SIDE_EPS and \
-                    np.linalg.norm(centres[x] * [1, 1, -1] - centres[y]) < MIRROR_EPS:
+            ax, ay = u.reference[attach[x]], u.reference[attach[y]]
+            if np.linalg.norm(ax[:2] - ay[:2]) >= MIRROR_EPS:
+                continue
+            mid = (ax[2] + ay[2]) / 2
+            flipped = np.array([centre[x][0], centre[x][1], 2 * mid - centre[x][2]])
+            if (centre[x][2] - mid) * (centre[y][2] - mid) < 0 and min(abs(centre[x][2] - mid), abs(centre[y][2] - mid)) > \
+                    SIDE_EPS and np.linalg.norm(flipped - centre[y]) < MIRROR_EPS:
                 mirror[x], mirror[y] = y, x
     return part, mirror
 

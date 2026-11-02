@@ -125,13 +125,16 @@ def match_chains(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost: f
         cost[:n, :m] = [[BIG if ca[x].parent != i and cb[y].parent != j else _cost(fa[x], fb[y]) for y in rb] for x in ra]
         cost[:n, m:] = BIG
         cost[n:, :m] = BIG
-        cost[np.arange(n), m + np.arange(n)] = unmatched_cost      # row x left unmatched
-        cost[n + np.arange(m), np.arange(m)] = unmatched_cost      # column y left unmatched
+        # Leaving a chain unmatched costs unmatched_cost, except a deep frontier chain: it will meet the chains below its
+        # own parent chain later, so leaving it here is free (otherwise crossed pairs between levels win)
+        cost[np.arange(n), m + np.arange(n)] = [unmatched_cost if ca[x].parent == i else 0.0 for x in ra]
+        cost[n + np.arange(m), np.arange(m)] = [unmatched_cost if cb[y].parent == j else 0.0 for y in rb]
         rows, cols = linear_sum_assignment(cost)
         # A frontier holds trunk chains with their own descendants: keep, cheapest first, only the pairs whose
         # ancestor relations agree with the pairs already kept, so no limb is matched across levels the wrong way
+        pairs = [(cost[r, c], ra[r], rb[c]) for r, c in zip(rows, cols) if r < n and c < m and cost[r, c] < BIG]
         kept = []
-        for _, x, y in sorted((cost[r, c], ra[r], rb[c]) for r, c in zip(rows, cols) if r < n and c < m and cost[r, c] < BIG):
+        for _, x, y in sorted(pairs):
             if all(_above(ca, x, x2) == _above(cb, y, y2) and _above(ca, x2, x) == _above(cb, y2, y) for x2, y2 in kept):
                 kept.append((x, y))
         for x, y in kept:
