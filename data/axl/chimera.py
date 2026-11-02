@@ -7,8 +7,13 @@ it can be ported to the browser.
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 GROUND_FRAC = 0.1     # a chain whose end is this close (share of the height) to the lowest joint touches the ground
+UNMATCHED_COST = 0.6  # cost of leaving a chain unmatched, against start + end + length distances in unit-sphere units
+DESC_RATIO = 3        # two chains whose subtrees differ more than this (plus 2 joints) never match
+SIDE_EPS = 0.05       # chains farther than this from the mid-plane have a side, and never match the other side
+BIG = 1e6
 
 
 @dataclass
@@ -71,3 +76,42 @@ def chain_features(skel: Skeleton, chains: list) -> list:
                       "ground": bool(end[1] < y_min + GROUND_FRAC * (y_max - y_min)),
                       "appendage": bool(skel.appendage[c.nodes].all())})
     return feats
+
+
+def _cost(fa: dict, fb: dict) -> float:
+    big = (fa["ground"] != fb["ground"] or fa["appendage"] != fb["appendage"]
+           or max(fa["descendants"], fb["descendants"]) > DESC_RATIO * min(fa["descendants"], fb["descendants"]) + 2
+           or (abs(fa["side"]) > SIDE_EPS and abs(fb["side"]) > SIDE_EPS and fa["side"] * fb["side"] < 0))
+    if big:
+        return BIG
+    return float(np.linalg.norm(fa["start"] - fb["start"]) + np.linalg.norm(fa["end"] - fb["end"])
+                 + abs(fa["length"] - fb["length"]))
+
+
+def match_chains(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost: float = UNMATCHED_COST) -> dict:
+    """
+    Chain index of A -> chain index of B. The roots match; the child chains of each matched pair are assigned by the
+    Hungarian algorithm with an unmatched option, and an unmatched chain takes its whole subtree with it.
+    """
+    fa, fb = chain_features(a, ca), chain_features(b, cb)
+    kids_a = [[k for k, c in enumerate(ca) if c.parent == i] for i in range(len(ca))]
+    kids_b = [[k for k, c in enumerate(cb) if c.parent == j] for j in range(len(cb))]
+    matched, queue = {0: 0}, [(0, 0)]
+    while queue:
+        i, j = queue.pop(0)
+        ra, rb = kids_a[i], kids_b[j]
+        n, m = len(ra), len(rb)
+        if n == 0 or m == 0:
+            continue
+        cost = np.zeros((n + m, n + m))
+        cost[:n, :m] = [[_cost(fa[x], fb[y]) for y in rb] for x in ra]
+        cost[:n, m:] = BIG
+        cost[n:, :m] = BIG
+        cost[np.arange(n), m + np.arange(n)] = unmatched_cost      # row x left unmatched
+        cost[n + np.arange(m), np.arange(m)] = unmatched_cost      # column y left unmatched
+        rows, cols = linear_sum_assignment(cost)
+        for r, c in zip(rows, cols):
+            if r < n and c < m and cost[r, c] < BIG:
+                matched[ra[r]] = rb[c]
+                queue.append((ra[r], rb[c]))
+    return matched

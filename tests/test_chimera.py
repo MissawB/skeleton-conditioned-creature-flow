@@ -1,5 +1,5 @@
 import numpy as np
-from data.axl.chimera import Skeleton, chain_features, split_chains
+from data.axl.chimera import Skeleton, chain_features, match_chains, split_chains
 
 # root 0 -> spine 1 -> neck 2 -> head 3 ; root 0 -> tail 4 -> 5 ;
 # legs: 1 -> 6 -> 7 (front L, z>0), 1 -> 8 -> 9 (front R), 0 -> 10 -> 11 (hind L), 0 -> 12 -> 13 (hind R)
@@ -55,3 +55,57 @@ def test_chain_features_ground_side_and_appendage():
     assert feats[(1,)]["descendants"] == 7 and feats[(0,)]["descendants"] == 14
     assert np.allclose(feats[(2, 3)]["start"], DOG_JOINTS[1]) and np.allclose(feats[(2, 3)]["end"], DOG_JOINTS[3])
     assert np.isclose(feats[(6, 7)]["length"], np.linalg.norm(DOG_JOINTS[6] - DOG_JOINTS[1]) + 0.5)
+
+
+def _match(a, b):
+    ca, cb = split_chains(a.parents), split_chains(b.parents)
+    return ca, cb, match_chains(a, ca, b, cb)
+
+
+def test_match_same_skeleton_matches_every_chain():
+    ca, cb, m = _match(dog(), dog())
+    assert m == {i: i for i in range(len(ca))}
+
+
+def test_match_bird_wings_stay_unmatched():
+    ca, cb, m = _match(dog(), bird())
+    a_nodes, b_nodes = nodes_of(ca), nodes_of(cb)
+    matched_b = {b_nodes[j] for j in m.values()}
+    assert (9, 10) not in matched_b and (11, 12) not in matched_b
+    pairs = {a_nodes[i]: b_nodes[j] for i, j in m.items()}
+    legs = {a: b for a, b in pairs.items() if b in [(5, 6), (7, 8)]}
+    assert len(legs) == 2
+    for a, b in legs.items():
+        assert np.sign(DOG_JOINTS[a[0], 2]) == np.sign(BIRD_JOINTS[b[0], 2])
+    dog_legs = [(6, 7), (8, 9), (10, 11), (12, 13)]
+    assert sum(leg not in pairs for leg in dog_legs) == 2
+
+
+def test_match_never_crosses_sides():
+    mirror = dog()
+    mirror.joints[:, 2] *= -1
+    ca, cb, m = _match(dog(), mirror)
+    fa = chain_features(dog(), ca)
+    fb = chain_features(mirror, cb)
+    for i, j in m.items():
+        assert not (abs(fa[i]["side"]) > 0.05 and abs(fb[j]["side"]) > 0.05 and fa[i]["side"] * fb[j]["side"] < 0)
+
+
+def test_match_allows_centre_chains_whatever_their_sign():
+    parents = np.array([-1, 0, 1, 0, 3])
+    joints = np.array([[0, 0, 0], [-0.5, 0, 0.01], [-1, 0, 0.01], [0.5, 0.2, 0], [1, 0.3, 0]], float)
+    other = joints.copy()
+    other[1:3, 2] = -0.01
+    a = Skeleton(joints, parents, np.zeros(5, bool))
+    b = Skeleton(other, parents.copy(), np.zeros(5, bool))
+    ca, cb, m = _match(a, b)
+    tail = nodes_of(ca).index((1, 2))
+    assert m.get(tail) == nodes_of(cb).index((1, 2))
+
+
+def test_match_appendage_only_with_appendage():
+    flags = np.zeros(14, bool)
+    flags[[6, 7]] = True
+    ca, cb, m = _match(dog(), dog(flags))
+    leg = nodes_of(ca).index((6, 7))
+    assert leg not in m
