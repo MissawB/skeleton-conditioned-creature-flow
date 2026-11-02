@@ -15,11 +15,13 @@ def main():
     parser.add_argument("--cache-dir", default="data/cache/axl")
     parser.add_argument("--out", default="data/cache/axl_fields")
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--shell", action="store_true", help="tight near queries just beyond the thickened shell")
     args = parser.parse_args()
     began = time.time()
     selection = select_field_creatures(args.cache_dir)
     for split in ("test", "train"):
-        build_fields(split, args.cache_dir, args.out, selection[split], workers=args.workers, log=lambda m: print(m, flush=True))
+        build_fields(split, args.cache_dir, args.out, selection[split], workers=args.workers, log=lambda m: print(m, flush=True),
+                     shell=args.shell)
         entries = load_fields(args.out, split)
         inside = sum(int(e["occ"].sum()) for e in entries.values()) / max(sum(len(e["occ"]) for e in entries.values()), 1)
         print(f"{split}: {len(entries)} of {len(selection[split])} creatures kept, inside share {inside:.3f}, "

@@ -34,18 +34,29 @@ def mesh_in_cache_frame(row: dict, cached: dict) -> tuple:
     return (vertices @ R - centre) * cached["scale"], faces
 
 def process_fields(row: dict, cached: dict, rng: np.random.Generator, num_surface: int = 16384, num_edge: int = 4096,
-                   num_near: int = NUM_NEAR, num_volume: int = NUM_VOLUME, thickness: float = 0.008) -> dict:
-    """One mirror row and its main-cache entry -> surface, sharp-edge and labelled query points. Raises ValueError(reason)."""
+                   num_near: int = NUM_NEAR, num_volume: int = NUM_VOLUME, thickness: float = 0.008, shell: bool = False) -> dict:
+    """One mirror row and its main-cache entry -> surface, sharp-edge and labelled query points. Raises ValueError(reason).
+    shell: the tight queries sit just beyond the thickened shell (thickness + |N(0, 0.005)| from the surface, on either side),
+    so the outer side of thin sheets is shown instead of being labelled inside almost everywhere."""
     vertices, faces = mesh_in_cache_frame(row, cached)
-    surface = sample_surface(vertices, faces, num_surface, rng)[0]
+    surface, face_idx, _ = sample_surface(vertices, faces, num_surface, rng)
     edge = sharp_edge_points(vertices, faces, num_edge, rng)
     # Near queries: half around uniform surface points, half around sharp edges (or the surface if it has none),
     # each half split between a tight (0.005) and a wider (0.02) offset
     pool = edge if len(edge) else surface
-    base = np.concatenate([surface[rng.integers(len(surface), size=num_near // 2)],
-                           pool[rng.integers(len(pool), size=num_near - num_near // 2)]])
-    sigma = np.where(np.arange(num_near) % 2 == 0, 0.005, 0.02)[:, None]
+    from_surface = rng.integers(len(surface), size=num_near // 2)
+    base = np.concatenate([surface[from_surface], pool[rng.integers(len(pool), size=num_near - num_near // 2)]])
+    tight = np.arange(num_near) % 2 == 0
+    sigma = np.where(tight, 0.005, 0.02)[:, None]
     near = base + rng.normal(size=base.shape) * sigma
+    if shell:
+        # Along the face normal for surface points; in a random direction for edge points, whose normal is ambiguous
+        tri = vertices[faces[face_idx[from_surface]]]
+        normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        direction = np.concatenate([normal, rng.normal(size=(num_near - num_near // 2, 3))])
+        direction /= np.maximum(np.linalg.norm(direction, axis=1, keepdims=True), 1e-12)
+        distance = (thickness + np.abs(rng.normal(size=num_near)) * 0.005) * rng.choice([-1.0, 1.0], size=num_near)
+        near[tight] = (base + direction * distance[:, None])[tight]
     extent = np.concatenate([surface, np.asarray(cached["joints"], np.float64)])
     lo, hi = extent.min(0) - 0.1, extent.max(0) + 0.1
     volume = lo + rng.random((num_volume, 3)) * (hi - lo)
@@ -55,7 +66,7 @@ def process_fields(row: dict, cached: dict, rng: np.random.Generator, num_surfac
             "query": query.astype(np.float16), "occ": occ}
 
 def build_field_row_group(split: str, index: int, cache_dir, out_dir, uuids: set, open_fn: Callable = open_parquet,
-                          seed: int = 0) -> tuple:
+                          seed: int = 0, shell: bool = False) -> tuple:
     """Field entries of the wanted creatures of main shard rgNNNN; returns (kept, rejected)."""
     shard = Path(out_dir) / split / f"rg{index:04d}.npz"
     shard.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +78,7 @@ def build_field_row_group(split: str, index: int, cache_dir, out_dir, uuids: set
         if row["uuid"] not in wanted:
             continue
         try:
-            kept.append(process_fields(row, wanted[row["uuid"]], rng))
+            kept.append(process_fields(row, wanted[row["uuid"]], rng, shell=shell))
         except ValueError as error:
             rejects[row["uuid"]] = str(error)
         except Exception as error:  # a malformed record must not stop the build
@@ -87,7 +98,7 @@ def _shards(cache_dir, split) -> list:
     return sorted(int(p.stem[2:]) for p in (Path(cache_dir) / split).glob("rg*.npz") if not p.name.endswith(".tmp.npz"))
 
 def build_fields(split: str, cache_dir, out_dir, uuids: set, open_fn: Callable = open_parquet, workers: int = 1,
-                 log: Callable = lambda message: None) -> None:
+                 log: Callable = lambda message: None, shell: bool = False) -> None:
     """One field shard per main shard holding wanted creatures; existing field shards are skipped."""
     todo = []
     for i in _shards(cache_dir, split):
@@ -98,10 +109,10 @@ def build_fields(split: str, cache_dir, out_dir, uuids: set, open_fn: Callable =
                 todo.append(i)
     if workers <= 1:
         for i in todo:
-            log(f"{split} rg{i:04d}: kept {{}} rejected {{}}".format(*build_field_row_group(split, i, cache_dir, out_dir, uuids, open_fn)))
+            log(f"{split} rg{i:04d}: kept {{}} rejected {{}}".format(*build_field_row_group(split, i, cache_dir, out_dir, uuids, open_fn, shell=shell)))
         return
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        futures = {i: pool.submit(build_field_row_group, split, i, cache_dir, out_dir, uuids, open_fn) for i in todo}
+        futures = {i: pool.submit(build_field_row_group, split, i, cache_dir, out_dir, uuids, open_fn, shell=shell) for i in todo}
         for i, future in futures.items():
             log(f"{split} rg{i:04d}: kept {{}} rejected {{}}".format(*future.result()))
 

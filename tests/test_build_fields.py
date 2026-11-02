@@ -6,11 +6,11 @@ from data.axl.dataset import AXLDataset
 from tests.test_appendage_annex import _cache
 
 
-def _built(tmp_path):
+def _built(tmp_path, shell=False):
     cache = _cache(tmp_path)
     open_fn = lambda p: pq.ParquetFile(tmp_path / "mirror" / p)
-    out = tmp_path / "fields"
-    build_fields("train", cache, out, select_field_creatures(cache)["train"], open_fn=open_fn)
+    out = tmp_path / ("shell" if shell else "fields")
+    build_fields("train", cache, out, select_field_creatures(cache)["train"], open_fn=open_fn, shell=shell)
     return cache, load_fields(out, "train")
 
 
@@ -36,6 +36,18 @@ def test_query_labels_match_the_mesh(tmp_path):
     far = cKDTree(entry["surface"].astype(np.float32)).query(q)[0] > 0.05
     assert far.any() and not occ[far].any()                 # nothing is inside far from the thin prisms
     assert len(entry["edge"]) > 0                           # prism rims are sharp
+
+
+def test_shell_queries_sit_beyond_the_thickened_shell(tmp_path):
+    from data.axl.build_fields import NUM_NEAR
+    tight_from_surface = np.arange(0, NUM_NEAR // 2, 2)
+    gap = {}
+    for shell in (False, True):
+        entry = _built(tmp_path, shell)[1]["antenna"]
+        tree = cKDTree(entry["surface"].astype(np.float32))
+        gap[shell] = tree.query(entry["query"][tight_from_surface].astype(np.float32))[0]
+    assert np.median(gap[False]) < 0.008 < np.median(gap[True])
+    assert np.mean(gap[True] > 0.006) > 0.8                 # the toy prisms are thin: some offsets near another face
 
 
 def test_owners_follow_the_annex(tmp_path):
