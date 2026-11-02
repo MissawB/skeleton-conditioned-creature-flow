@@ -174,8 +174,15 @@ class Child:
     matched: dict             # chain of A -> chain of B
     from_a: np.ndarray        # (K,) joint of an unmatched part of A
     from_b: np.ndarray        # (K,) joint of an unmatched part of B
+    role_a: np.ndarray        # (K,) int8 ABSENT / MEMBER / CARRIER: how A takes part in each joint
+    role_b: np.ndarray
+    src_a: np.ndarray         # (K, 2) joints of A whose blend (1 - frac_a, frac_a) is the joint's position in A, -1 if absent
+    src_b: np.ndarray
+    frac_a: np.ndarray        # (K,)
+    frac_b: np.ndarray
 
 
+ABSENT, MEMBER, CARRIER = 0, 1, 2   # a carrier passes through a virtual chain of the other parent, collapsed on its attach
 MERGE_EPS = 1e-3      # arc parameters of A and B closer than this make one joint of the child
 
 
@@ -187,28 +194,37 @@ def arc_params(points: np.ndarray) -> np.ndarray:
     return cum / cum[-1] if cum[-1] > 1e-12 else np.linspace(0.0, 1.0, len(points))
 
 
-def _at(line: np.ndarray, params: np.ndarray, t: float) -> np.ndarray:
-    if len(line) == 1:
-        return line[0]
-    k = int(np.clip(np.searchsorted(params, t, side="right") - 1, 0, len(line) - 2))
+def _at_index(params: np.ndarray, t: float) -> tuple:
+    """(k0, k1, f): the point at parameter t is (1 - f) line[k0] + f line[k1]."""
+    if len(params) == 1:
+        return 0, 0, 0.0
+    k = int(np.clip(np.searchsorted(params, t, side="right") - 1, 0, len(params) - 2))
     seg = params[k + 1] - params[k]
     if t <= params[k] or seg <= 1e-12:
-        return line[k]
+        return k, k, 0.0
     if t >= params[k + 1]:
-        return line[k + 1]
-    return line[k] + (t - params[k]) / seg * (line[k + 1] - line[k])
+        return k + 1, k + 1, 0.0
+    return k, k + 1, float((t - params[k]) / seg)
+
+
+def _at(line: np.ndarray, params: np.ndarray, t: float) -> np.ndarray:
+    k0, k1, f = _at_index(params, t)
+    return line[k0] if f == 0.0 else line[k0] + f * (line[k1] - line[k0])
 
 
 def _line(skel: Skeleton, c: Chain) -> tuple:
-    """Polyline of a chain (attach joint first unless root) and the arc parameters of its nodes."""
+    """Polyline of a chain (attach joint first unless root), its joints, and the arc parameters of the polyline and of
+    its nodes."""
     if c.attach < 0:
-        line = skel.joints[c.nodes]
+        ids = np.asarray(c.nodes)
+        line = skel.joints[ids]
         # A one-joint root chain ends where it starts: its joint is the chain's end, which the child chains hang from
         t = arc_params(line) if len(line) > 1 else np.ones(1)
-        return line, t, t
-    line = np.concatenate([skel.joints[[c.attach]], skel.joints[c.nodes]])
+        return line, ids, t, t
+    ids = np.concatenate([[c.attach], c.nodes])
+    line = skel.joints[ids]
     t = arc_params(line)
-    return line, t, t[1:]
+    return line, ids, t, t[1:]
 
 
 def _union(ta: np.ndarray, tb: np.ndarray) -> list:
@@ -242,12 +258,18 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Chil
     for k, c in enumerate(cb):
         chain_b[c.nodes] = k
     pos_a, pos_b, parents, presence, origin_a, origin_b, from_a, from_b = [], [], [], [], [], [], [], []
+    role_a, role_b, src_a, src_b = [], [], [], []
     a2c, b2c = {}, {}
 
-    def add(xa, xb, parent, p, oa, ob):
+    def add(xa, xb, parent, p, oa, ob, ra, rb, sa, sb):
         pos_a.append(np.asarray(xa, np.float64)); pos_b.append(np.asarray(xb, np.float64)); parents.append(parent)
         presence.append(p); origin_a.append(oa); origin_b.append(ob); from_a.append(False); from_b.append(False)
+        role_a.append(ra); role_b.append(rb); src_a.append(sa); src_b.append(sb)
         return len(parents) - 1
+
+    def source(ids, params, t):
+        k0, k1, f = _at_index(params, t)
+        return int(ids[k0]), int(ids[k1]), f
 
     def ready(kind, k):
         if kind == "m":
@@ -265,14 +287,15 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Chil
         kind, k = item
         if kind == "m":
             c, d = ca[k], cb[matched[k]]
-            line_a, ta, na = _line(a, c)
-            line_b, tb, nb = _line(b, d)
+            line_a, ids_a, ta, na = _line(a, c)
+            line_b, ids_b, tb, nb = _line(b, d)
             # Hang from the attach on a virtual chain if there is one: the virtual chain is the parent's real path to
             # the limb, and it collapses on the other parent's attach at the other end
             parent = -1 if c.attach < 0 else b2c[d.attach] if chain_b[d.attach] in virtual_b else a2c[c.attach]
             for t_a, t_b, ka, kb in _union(na, nb):
                 ja, jb = (int(c.nodes[ka]) if ka >= 0 else -1), (int(d.nodes[kb]) if kb >= 0 else -1)
-                parent = add(_at(line_a, ta, t_a), _at(line_b, tb, t_b), parent, 1.0, ja, jb)
+                parent = add(_at(line_a, ta, t_a), _at(line_b, tb, t_b), parent, 1.0, ja, jb, MEMBER, MEMBER,
+                             source(ids_a, ta, t_a), source(ids_b, tb, t_b))
                 if ja >= 0:
                     a2c[ja] = parent
                 if jb >= 0:
@@ -281,17 +304,22 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Chil
             parent = a2c[ca[k].attach]
             other = pos_b[parent]
             for j in ca[k].nodes:
-                parent = a2c[int(j)] = add(a.joints[j], other, parent, 1.0, int(j), -1)
+                parent = a2c[int(j)] = add(a.joints[j], other, parent, 1.0, int(j), -1, MEMBER, CARRIER,
+                                           (int(j), int(j), 0.0), src_b[parent])
         else:
             parent = b2c[cb[k].attach]
             other = pos_a[parent]
             for j in cb[k].nodes:
-                parent = b2c[int(j)] = add(other, b.joints[j], parent, 1.0, -1, int(j))
+                parent = b2c[int(j)] = add(other, b.joints[j], parent, 1.0, -1, int(j), CARRIER, MEMBER,
+                                           src_a[parent], (int(j), int(j), 0.0))
     joints = [w * xa + (1 - w) * xb for xa, xb in zip(pos_a, pos_b)]
 
     def grow(x, parent, p, oa, ob, fa, fb):
         joints.append(x); parents.append(parent); presence.append(p)
         origin_a.append(oa); origin_b.append(ob); from_a.append(fa); from_b.append(fb)
+        own, none = (oa if fa else ob, oa if fa else ob, 0.0), (-1, -1, 0.0)
+        role_a.append(MEMBER if fa else ABSENT); role_b.append(MEMBER if fb else ABSENT)
+        src_a.append(own if fa else none); src_b.append(own if fb else none)
         return len(joints) - 1
 
     presence_a, presence_b = np.ones(len(a.parents), np.float32), np.ones(len(b.parents), np.float32)
@@ -313,4 +341,7 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Chil
                 stack.extend(children[j])
     return Child(np.array(joints), np.array(parents, np.int64), np.array(presence, np.float32),
                  np.array(origin_a, np.int64), np.array(origin_b, np.int64), presence_a, presence_b, matched,
-                 np.array(from_a), np.array(from_b))
+                 np.array(from_a), np.array(from_b), np.array(role_a, np.int8), np.array(role_b, np.int8),
+                 np.array([s[:2] for s in src_a], np.int64).reshape(-1, 2),
+                 np.array([s[:2] for s in src_b], np.int64).reshape(-1, 2),
+                 np.array([s[2] for s in src_a], np.float64), np.array([s[2] for s in src_b], np.float64))

@@ -1,5 +1,5 @@
 import numpy as np
-from data.axl.chimera import Skeleton, arc_params, chain_features, fuse, match_chains, split_chains
+from data.axl.chimera import ABSENT, CARRIER, Skeleton, arc_params, chain_features, fuse, match_chains, split_chains
 
 # root 0 -> spine 1 -> neck 2 -> head 3 ; root 0 -> tail 4 -> 5 ;
 # legs: 1 -> 6 -> 7 (front L, z>0), 1 -> 8 -> 9 (front R), 0 -> 10 -> 11 (hind L), 0 -> 12 -> 13 (hind R)
@@ -285,3 +285,21 @@ def test_fuse_merged_joints_are_exact_for_both_parents():
     child = fuse(a, b, 0.0)
     assert len(child.parents) == 3
     assert np.allclose(child.joints[child.origin_b >= 0], b.joints[child.origin_b[child.origin_b >= 0]], atol=1e-9)
+
+
+def _source(skel, src, frac):
+    return (1 - frac)[:, None] * skel.joints[src[:, 0]] + frac[:, None] * skel.joints[src[:, 1]]
+
+
+def test_fuse_exposes_roles_and_sources():
+    for a, b, w in ((dog2(), bird2(), 0.3), (dog(), bird(), 0.8)):
+        for end, side, skel in ((1.0, "a", a), (0.0, "b", b)):
+            child = fuse(a, b, end)
+            role, src, frac = getattr(child, "role_" + side), getattr(child, "src_" + side), getattr(child, "frac_" + side)
+            here = role != ABSENT
+            assert (src[~here] == -1).all()
+            assert np.allclose(_source(skel, src[here], frac[here]), child.joints[here], atol=1e-9)
+        child = fuse(a, b, w)
+        assert (child.role_a[child.from_b] == ABSENT).all() and (child.role_b[child.from_a] == ABSENT).all()
+    child = fuse(dog2(), bird2(), 0.3)
+    assert (child.role_b[child.origin_a == 2] == CARRIER).all()      # the dog2 chest chain is virtual (spineA matches the bird chest)
