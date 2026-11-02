@@ -92,11 +92,22 @@ def load_ceiling(path: str, uuids: list) -> dict:
         return {n: data[f"plafond_{n}"] if f"plafond_{n}" in data.files else None for n in range(len(uuids))}
 
 def test_meshes(cache_dir: str, out_dir: str, uuids: set) -> dict:
-    """{uuid: (vertices, faces)} of test creatures in the main cache frame, read from the mirror once and kept in out_dir."""
+    """
+    {uuid: (vertices, faces)} of test creatures in the main cache frame, read from the mirror once and kept in out_dir;
+    creatures missing from the kept file (another set) are read and added to it.
+    """
     path = Path(out_dir) / "test_meshes.npz"
+    kept = {}
     if path.exists():
         with np.load(path) as data:
-            return {u: (data[f"{u}_v"], data[f"{u}_f"]) for u in uuids if f"{u}_v" in data.files}
+            kept = {f[:-2]: (data[f], data[f[:-2] + "_f"]) for f in data.files if f.endswith("_v")}
+    missing = set(uuids) - set(kept)
+    if missing:
+        kept.update(_read_meshes(cache_dir, missing))
+        np.savez(path, **{f"{u}_{k}": a for u, (v, f) in kept.items() for k, a in (("v", v), ("f", f))})
+    return {u: kept[u] for u in uuids if u in kept}
+
+def _read_meshes(cache_dir: str, uuids: set) -> dict:
     from data.axl.build import _read_row_group
     from data.axl.build_fields import _shards, mesh_in_cache_frame
     from data.axl.build_heads import _cached_entries
@@ -109,7 +120,6 @@ def test_meshes(cache_dir: str, out_dir: str, uuids: set) -> dict:
         for row in _read_row_group("test", i, open_parquet):
             if row["uuid"] in uuids and row["uuid"] in cached:
                 meshes[row["uuid"]] = mesh_in_cache_frame(row, cached[row["uuid"]])
-    np.savez(path, **{f"{u}_{k}": a for u, (v, f) in meshes.items() for k, a in (("v", v), ("f", f))})
     return meshes
 
 def _plate(rows: list, path: str):

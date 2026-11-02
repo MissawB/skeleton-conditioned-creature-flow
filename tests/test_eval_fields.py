@@ -68,3 +68,14 @@ def test_saved_ceiling_is_reused_by_position(tmp_path):
     assert ceilings[0] is None and np.array_equal(ceilings[1], cloud)
     with pytest.raises(ValueError):
         load_ceiling(str(tmp_path / "c.npz"), ["b", "a"])
+
+def test_mesh_cache_reads_only_the_missing_creatures(tmp_path, monkeypatch):
+    import scripts.eval_fields as ev
+    mesh = lambda u: (np.full((3, 3), ord(u), np.float32), np.zeros((1, 3), np.int64))
+    asked = []
+    monkeypatch.setattr(ev, "_read_meshes", lambda cache_dir, uuids: asked.append(set(uuids)) or {u: mesh(u) for u in uuids})
+    assert set(ev.test_meshes("c", str(tmp_path), {"a", "b"})) == {"a", "b"}
+    got = ev.test_meshes("c", str(tmp_path), {"b", "c"})
+    assert asked == [{"a", "b"}, {"c"}]
+    assert set(got) == {"b", "c"} and got["c"][0][0, 0] == ord("c")
+    assert set(ev.test_meshes("c", str(tmp_path), {"a", "c"})) == {"a", "c"} and len(asked) == 2
