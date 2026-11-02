@@ -575,21 +575,26 @@ Prototype de l'étape 3, sans aucun entraînement, sur `appendage_v1` (conceptio
 
 | couple | articulations A / B / enfant | part de A à 80/20 · 50/50 · 20/80 | plus grand saut / saut médian | écart dû à la densification A / B (écart entre parents) | fusion | génération |
 |---|---|---|---|---|---|---|
-| chien–oiseau | 46 / 62 / 101 | 0.75 · 0.51 · 0.33 | 1.4 | 0.020 / 0.041 (0.221) | 8 ms | 1.9 s |
-| éléphant–crocodile | 68 / 67 / 130 | 0.70 · 0.56 · 0.31 | 1.3 | 0.024 / 0.036 (0.226) | 8 ms | 1.9 s |
+| chien–oiseau | 46 / 62 / 103 | 0.77 · 0.56 · 0.33 | 1.6 | 0.013 / 0.043 (0.221) | 7 ms | 1.9 s |
+| éléphant–crocodile | 68 / 67 / 130 | 0.71 · 0.56 · 0.32 | 1.2 | 0.026 / 0.036 (0.226) | 8 ms | 1.9 s |
 | girafe–poisson | 37 / 38 / 71 | 0.83 · 0.53 · 0.17 | 1.2 | 0.006 / 0.023 (0.369) | 4 ms | 1.9 s |
-| rat–abeille | 35 / 95 / 124 | 0.82 · 0.60 · 0.24 | 1.2 | 0.018 / 0.028 (0.361) | 7 ms | 1.9 s |
-| loup–fée ailée | 31 / 66 / 92 | 0.87 · 0.55 · 0.15 | 1.1 | 0.037 / 0.021 (0.556) | 5 ms | 1.9 s |
-| mouton–serpent de mer | 59 / 65 / 119 | 0.62 · 0.43 · 0.21 | 1.6 | 0.039 / 0.032 (0.335) | 8 ms | 1.9 s |
+| rat–abeille | 35 / 95 / 124 | 0.82 · 0.60 · 0.25 | 1.2 | 0.020 / 0.028 (0.361) | 8 ms | 1.9 s |
+| loup–fée ailée | 31 / 66 / 92 | 0.87 · 0.54 · 0.15 | 1.1 | 0.038 / 0.015 (0.556) | 7 ms | 1.9 s |
+| mouton–serpent de mer | 59 / 65 / 120 | 0.65 · 0.43 · 0.20 | 1.4 | 0.034 / 0.019 (0.335) | 9 ms | 1.9 s |
 
 (Génération sur le GPU local, 8192 points, 10 pas d'Euler.)
 
 **Lecture** :
 - **Le curseur est continu** : aucun saut, le plus grand pas ne dépasse jamais 1.6 fois le pas médian du couple. La topologie de l'enfant ne change pas avec le poids, c'était le but.
-- **Les pourcentages sont respectés** : la part perçue monte régulièrement avec le poids, et 80/20 reste nettement du côté du parent majoritaire (0.62 à 0.87). L'anti-but « 90/10 donne 50/50 » n'apparaît pas ; seul le mouton est un peu tiré vers le serpent (0.62 à 80/20).
-- **La densification du squelette gêne peu** : générer un parent sur le squelette de l'enfant à 100 % plutôt que sur son vrai squelette ne change la forme que de 0.006 à 0.041, contre 0.22 à 0.56 entre les deux parents.
+- **Les pourcentages sont respectés** : la part perçue monte régulièrement avec le poids, et 80/20 reste nettement du côté du parent majoritaire (0.62 à 0.87). L'anti-but « 90/10 donne 50/50 » n'apparaît pas ; seul le mouton est un peu tiré vers le serpent (0.65 à 80/20).
+- **La densification du squelette gêne peu** : générer un parent sur le squelette de l'enfant à 100 % plutôt que sur son vrai squelette ne change la forme que de 0.006 à 0.043, contre 0.22 à 0.56 entre les deux parents.
 - **La colonne sans code ressemble beaucoup à l'enfant avec code** : à ce stade, c'est le squelette fusionné qui fait la chimère.
 - **Planche** : à 80/20, le chien reste un chien, les parties de l'oiseau ne sont que de petits os rouges ; la girafe se couche progressivement en poisson ; le rat prend les ailes de l'abeille. Les couples quadrupède–bipède (loup–fée) ou à peu de chaînes communes (éléphant–crocodile, mouton–serpent : 51 à 61 articulations non appariées sur 60 à 70) ressemblent davantage à un parent qui s'efface pendant que l'autre pousse qu'à une vraie fusion des traits. C'est le point à juger.
-- La fusion prend 4 à 8 ms : elle tiendra dans la visionneuse.
+- La fusion prend 4 à 9 ms : elle tiendra dans la visionneuse.
+- **Vérifié sur 300 couples tirés au hasard dans le jeu de test** : aucun blocage, et à chaque extrémité l'enfant a exactement les articulations et les os du parent (avec en plus, au plus, des articulations posées sur ses os ou confondues avec elles).
+
+**Limites connues** :
+- **Un parent sans branchement** (serpent, ver) ne s'apparie qu'à la chaîne racine de l'autre, souvent réduite au bassin : son corps entier est alors interpolé vers un point, et la colonne de l'autre parent s'efface au lieu de se fondre avec la sienne. Il faudrait autoriser une chaîne unique à s'apparier à un chemin racine → extrémité de l'autre.
+- Un seul des deux parents peut atteindre un membre en sautant des segments de tronc ; quand les deux le devraient, le membre reste non apparié.
 
 ![chimères](axl/chimera.png)
