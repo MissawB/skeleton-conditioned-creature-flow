@@ -32,12 +32,29 @@ def validation_uuids(cache_dir: str) -> set:
     evaluation = select_creatures(ds, NUM_CREATURES, 0)
     return set(ds.uuids[select_creatures(ds, NUM_CREATURES, 1, exclude=evaluation)].tolist())
 
-def _step(model, batch, device):
+def balanced_weights(occ: torch.Tensor, n_near: int) -> torch.Tensor:
+    """
+    (B,Q) loss weights giving inside and outside the same total weight, separately over the near queries (the first
+    n_near of each row) and the volume ones; a part holding one class only keeps weight 1. The sheet thickening labels
+    most near queries inside, which pushes the learnt surface outwards where the model hesitates.
+    """
+    w = torch.ones_like(occ, dtype=torch.float)
+    for part in (slice(0, n_near), slice(n_near, occ.shape[1])):
+        o = occ[:, part]
+        n_in, n_out = o.sum(), (~o).sum()
+        if n_in and n_out:
+            w[:, part] = torch.where(o, o.numel() / (2 * n_in), o.numel() / (2 * n_out))
+    return w
+
+def _step(model, batch, device, n_near=None):
+    """BCE and accuracy of a batch; with n_near the BCE is weighted by balanced_weights."""
     args = [batch[k].to(device) for k in ARGS]
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
         logits = model(*args)
-    occ = batch["occ"].to(device).float()
-    return F.binary_cross_entropy_with_logits(logits.float(), occ), ((logits.float() > 0) == (occ > 0.5)).float().mean()
+    occ = batch["occ"].to(device)
+    weight = balanced_weights(occ, n_near) if n_near is not None else None
+    loss = F.binary_cross_entropy_with_logits(logits.float(), occ.float(), weight=weight)
+    return loss, ((logits.float() > 0) == occ).float().mean()
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -61,6 +78,7 @@ def main():
     loader = DataLoader(train, batch_size=t["batch_size"], sampler=WeightedRandomSampler(weights, len(train)),
                         collate_fn=collate_fields, num_workers=d.get("num_workers", 4), persistent_workers=d.get("num_workers", 4) > 0)
     model = build_model(cfg).to(device)
+    n_near = int(round(sizes["num_query"] * sizes["near_share"])) if t.get("balance") else None
     opt = torch.optim.AdamW(model.parameters(), lr=t["learning_rate"], weight_decay=t["weight_decay"])
     start = 1
     if args.resume:
@@ -80,7 +98,7 @@ def main():
         model.train()
         tick, losses, seen = time.time(), [], 0
         for batch in loader:
-            loss, _ = _step(model, batch, device)
+            loss, _ = _step(model, batch, device, n_near)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

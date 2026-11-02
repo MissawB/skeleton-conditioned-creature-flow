@@ -55,3 +55,25 @@ def test_train_fields_resumes(tmp_path, monkeypatch):
     main()
     assert sorted(os.listdir(ckpt)) == ["model_epoch_001.pt", "model_epoch_002.pt"]
     assert torch.load(os.path.join(ckpt, "model_epoch_002.pt"), weights_only=False)["epoch"] == 2
+
+
+def test_balanced_weights_even_out_each_part():
+    from scripts.train_fields import balanced_weights
+    occ = torch.tensor([[1, 1, 1, 0, 1, 0, 0, 0], [1, 1, 0, 0, 0, 0, 0, 1]], dtype=torch.bool)
+    w = balanced_weights(occ, n_near=4)                 # first 4 queries of each row are near, the rest volume
+    for part in (slice(0, 4), slice(4, 8)):
+        o, p = occ[:, part], w[:, part]
+        assert torch.isclose(p[o].sum(), p[~o].sum())
+    assert torch.isclose(w.mean(), torch.tensor(1.0))
+    assert torch.equal(balanced_weights(torch.ones(1, 8, dtype=torch.bool), n_near=4), torch.ones(1, 8))
+
+
+def test_train_fields_runs_balanced(tmp_path, monkeypatch):
+    cache, fields = _fields(tmp_path)
+    config = _config(tmp_path, cache, fields, epochs=1)
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    cfg["training"]["balance"] = True
+    config.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["train_fields.py", "--config", str(config), "--checkpoint-dir", str(tmp_path / "ckpt")])
+    main()
+    assert os.listdir(tmp_path / "ckpt") == ["model_epoch_001.pt"]
