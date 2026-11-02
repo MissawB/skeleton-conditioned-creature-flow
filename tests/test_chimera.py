@@ -225,3 +225,63 @@ def test_fuse_keeps_a_skipped_trunk_chain_present():
         assert np.isin([1, 2], child.origin_a).all()
         assert child.presence_a[1] == 1 and child.presence_a[2] == 1
     _ends_are_the_parents(dog2(), bird2())
+
+
+def _bones_are_the_parents(a, b):
+    """At each end, every joint of that parent hangs (through joints of the other parent only) from its own parent."""
+    for w, own, origin in ((1.0, a, "origin_a"), (0.0, b, "origin_b")):
+        child = fuse(a, b, w)
+        o = getattr(child, origin)
+        for k in np.where(o >= 0)[0]:
+            if own.parents[o[k]] < 0:
+                continue
+            p = child.parents[k]
+            while p >= 0 and o[p] < 0:
+                p = child.parents[p]
+            assert p >= 0 and o[p] == own.parents[o[k]], (w, int(o[k]))
+
+
+def test_fuse_bones_at_the_ends_whichever_parent_skips_a_chain():
+    _bones_are_the_parents(dog2(), bird2())
+    _bones_are_the_parents(bird2(), dog2())
+    _ends_are_the_parents(bird2(), dog2())
+
+
+def test_fuse_crossed_trunk_matches_do_not_deadlock():
+    rng = np.random.default_rng(0)
+    pa, pb = np.array([-1, 0, 0, 1, 1, 1, 0, 6]), np.array([-1, 0, 0, 1, 3, 1, 5, 5, 2])
+    for _ in range(50):
+        a = Skeleton(_random_joints(pa, rng), pa, np.zeros(len(pa), bool))
+        b = Skeleton(_random_joints(pb, rng), pb, np.zeros(len(pb), bool))
+        fuse(a, b, 0.5)
+
+
+def _random_joints(parents, rng):
+    joints = np.zeros((len(parents), 3))
+    for k in range(1, len(parents)):
+        joints[k] = joints[parents[k]] + rng.normal(0, 0.3, 3)
+    return joints
+
+
+def test_fuse_random_trees_keep_their_properties():
+    rng = np.random.default_rng(1)
+    for _ in range(300):
+        skels = []
+        for _ in range(2):
+            n = int(rng.integers(2, 25))
+            parents = np.array([-1] + [int(rng.integers(0, k)) for k in range(1, n)])
+            skels.append(Skeleton(_random_joints(parents, rng), parents, rng.random(n) < 0.2))
+        a, b = skels
+        tops = [fuse(a, b, w).parents for w in (0.0, 0.5, 1.0)]
+        assert all(np.array_equal(t, tops[0]) for t in tops)
+        _ends_are_the_parents(a, b)
+        _bones_are_the_parents(a, b)
+
+
+def test_fuse_merged_joints_are_exact_for_both_parents():
+    parents = np.array([-1, 0, 1])
+    a = Skeleton(np.array([[0, 0, 0], [0.5, 0, 0], [1, 0, 0]], float), parents, np.zeros(3, bool))
+    b = Skeleton(np.array([[0, 0, 0], [0.5004, 0, 0], [1, 0, 0]], float), parents.copy(), np.zeros(3, bool))
+    child = fuse(a, b, 0.0)
+    assert len(child.parents) == 3
+    assert np.allclose(child.joints[child.origin_b >= 0], b.joints[child.origin_b[child.origin_b >= 0]], atol=1e-9)

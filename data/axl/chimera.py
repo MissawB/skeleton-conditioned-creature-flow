@@ -121,18 +121,34 @@ def match_chains(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost: f
         if n == 0 or m == 0:
             continue
         cost = np.zeros((n + m, n + m))
-        cost[:n, :m] = [[_cost(fa[x], fb[y]) for y in rb] for x in ra]
+        # Only one parent may reach a chain through skipped trunk chains: one tree cannot hold both parents' paths
+        cost[:n, :m] = [[BIG if ca[x].parent != i and cb[y].parent != j else _cost(fa[x], fb[y]) for y in rb] for x in ra]
         cost[:n, m:] = BIG
         cost[n:, :m] = BIG
         cost[np.arange(n), m + np.arange(n)] = unmatched_cost      # row x left unmatched
         cost[n + np.arange(m), np.arange(m)] = unmatched_cost      # column y left unmatched
         rows, cols = linear_sum_assignment(cost)
-        for r, c in sorted(zip(rows, cols)):
-            if r < n and c < m and cost[r, c] < BIG:
-                matched[ra[r]] = rb[c]
-                used_a.add(ra[r]); used_b.add(rb[c])
-                queue.append((ra[r], rb[c]))
+        # A frontier holds trunk chains with their own descendants: keep, cheapest first, only the pairs whose
+        # ancestor relations agree with the pairs already kept, so no limb is matched across levels the wrong way
+        kept = []
+        for _, x, y in sorted((cost[r, c], ra[r], rb[c]) for r, c in zip(rows, cols) if r < n and c < m and cost[r, c] < BIG):
+            if all(_above(ca, x, x2) == _above(cb, y, y2) and _above(ca, x2, x) == _above(cb, y2, y) for x2, y2 in kept):
+                kept.append((x, y))
+        for x, y in kept:
+            matched[x] = y
+            used_a.add(x); used_b.add(y)
+            queue.append((x, y))
     return matched
+
+
+def _above(chains: list, x: int, y: int) -> bool:
+    """Whether chain x is an ancestor of chain y."""
+    p = chains[y].parent
+    while p >= 0:
+        if p == x:
+            return True
+        p = chains[p].parent
+    return False
 
 
 def _virtual(chains: list, matched: set) -> set:
@@ -187,7 +203,8 @@ def _line(skel: Skeleton, c: Chain) -> tuple:
     """Polyline of a chain (attach joint first unless root) and the arc parameters of its nodes."""
     if c.attach < 0:
         line = skel.joints[c.nodes]
-        t = arc_params(line)
+        # A one-joint root chain ends where it starts: its joint is the chain's end, which the child chains hang from
+        t = arc_params(line) if len(line) > 1 else np.ones(1)
         return line, t, t
     line = np.concatenate([skel.joints[[c.attach]], skel.joints[c.nodes]])
     t = arc_params(line)
@@ -195,15 +212,19 @@ def _line(skel: Skeleton, c: Chain) -> tuple:
 
 
 def _union(ta: np.ndarray, tb: np.ndarray) -> list:
-    """(t, joint index in the A chain or -1, in the B chain or -1), sorted; a B parameter close to a free A one merges."""
-    entries = [[t, k, -1] for k, t in enumerate(ta)]
+    """
+    (parameter on A's chain, on B's, joint index in the A chain or -1, in the B chain or -1), sorted. A B parameter close
+    to a free A one merges with it, each parent keeping its own parameter so its joint stays exact at its end.
+    """
+    entries = [[t, t, k, -1] for k, t in enumerate(ta)]
     for k, t in enumerate(tb):
-        free = [e for e in entries if e[2] < 0 and e[1] >= 0 and abs(e[0] - t) < MERGE_EPS]
+        free = [e for e in entries if e[3] < 0 and e[2] >= 0 and abs(e[0] - t) < MERGE_EPS]
         if free:
-            min(free, key=lambda e: abs(e[0] - t))[2] = k
+            e = min(free, key=lambda e: abs(e[0] - t))
+            e[1], e[3] = t, k
         else:
-            entries.append([t, -1, k])
-    return sorted(entries, key=lambda e: (e[0], e[1] < 0))
+            entries.append([t, t, -1, k])
+    return sorted(entries, key=lambda e: (e[0], e[2] < 0))
 
 
 def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Child:
@@ -217,6 +238,9 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Chil
     ca, cb = split_chains(a.parents), split_chains(b.parents)
     matched = match_chains(a, ca, b, cb)
     virtual_a, virtual_b = _virtual(ca, set(matched)), _virtual(cb, set(matched.values()))
+    chain_b = np.zeros(len(b.parents), np.int64)
+    for k, c in enumerate(cb):
+        chain_b[c.nodes] = k
     pos_a, pos_b, parents, presence, origin_a, origin_b, from_a, from_b = [], [], [], [], [], [], [], []
     a2c, b2c = {}, {}
 
@@ -243,10 +267,12 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Chil
             c, d = ca[k], cb[matched[k]]
             line_a, ta, na = _line(a, c)
             line_b, tb, nb = _line(b, d)
-            parent = a2c[c.attach] if c.attach >= 0 else -1
-            for t, ka, kb in _union(na, nb):
+            # Hang from the attach on a virtual chain if there is one: the virtual chain is the parent's real path to
+            # the limb, and it collapses on the other parent's attach at the other end
+            parent = -1 if c.attach < 0 else b2c[d.attach] if chain_b[d.attach] in virtual_b else a2c[c.attach]
+            for t_a, t_b, ka, kb in _union(na, nb):
                 ja, jb = (int(c.nodes[ka]) if ka >= 0 else -1), (int(d.nodes[kb]) if kb >= 0 else -1)
-                parent = add(_at(line_a, ta, t), _at(line_b, tb, t), parent, 1.0, ja, jb)
+                parent = add(_at(line_a, ta, t_a), _at(line_b, tb, t_b), parent, 1.0, ja, jb)
                 if ja >= 0:
                     a2c[ja] = parent
                 if jb >= 0:
