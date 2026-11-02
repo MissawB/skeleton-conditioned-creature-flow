@@ -194,7 +194,7 @@ def main():
                     codes = model.encode(*a)
                     fn = lambda q: model.decode(codes, a[2], a[3], a[4], q.to(_device)[None])[0]
                     gen = field_surface(fn, batch["joints"][0][batch["joint_mask"][0]], batch["parents"][0][batch["joint_mask"][0]],
-                                        args.resolution, rng=rng)
+                                        args.resolution, rng=rng, chunk=262144 // max(model.tokens, 1))
                     if u.startswith(ROBOT):
                         field_corners["modèle"] = field_corner_distances(fn, real).round(3).tolist()
             else:
