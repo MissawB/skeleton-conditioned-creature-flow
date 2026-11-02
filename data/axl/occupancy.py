@@ -3,11 +3,11 @@ Inside/outside labels and sharp-edge samples taken from a creature mesh, for the
 Game meshes are often open or single-sided (wings, capes, antennae as one sheet): the generalized winding number gives
 the inside of closed parts, and a thin shell of thickness around the surface gives sheets a volume.
 """
-import igl
 import numpy as np
 
 def occupancy(query: np.ndarray, vertices: np.ndarray, faces: np.ndarray, thickness: float) -> np.ndarray:
     """(Q,) bool: |winding number| > 0.5 (orientation-free), or closer than thickness to the surface."""
+    import igl                      # only the cache build needs it: the training (Kaggle) imports this module without it
     q = np.ascontiguousarray(query, dtype=np.float64)
     v = np.ascontiguousarray(vertices, dtype=np.float64)
     f = np.ascontiguousarray(faces, dtype=np.int64)
