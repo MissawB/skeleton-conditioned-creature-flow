@@ -7,7 +7,7 @@ data:
   num_query: 8192
   near_share: 0.8
   animal_ratio: 0.7
-  num_workers: 4
+  num_workers: 2
   thickness: 0.008        # sheet thickening used when the cache was built (data/axl/build_fields.py)
 model:
   code_dim: 128
