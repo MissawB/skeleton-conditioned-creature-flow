@@ -57,13 +57,17 @@ class BoneFieldAE(nn.Module):
     """
     tokens=0: each joint is one code, max-pooled from its points. tokens=M: each joint is M codes, M learned queries
     attending to the joint's points (seen with Fourier features), and a query reads its neighbours' codes by attention.
+    neighbours (tokens=0 only): a joint also pools the points of its parent and children, seen in its own frame and
+    flagged as not its own (COAP-like), so parts across two bones are seen by both codes.
     """
     def __init__(self, code_dim: int = 64, hidden: int = 128, enc_layers: int = 3, dec_layers: int = 4, fourier: int = 6,
-                 k_nearest: int = 8, temperature: float = 0.05, tokens: int = 0, heads: int = 4):
+                 k_nearest: int = 8, temperature: float = 0.05, tokens: int = 0, heads: int = 4, neighbours: bool = False):
         super().__init__()
+        assert not (neighbours and tokens), "neighbours is only implemented for one code per joint"
         self.k, self.temperature, self.fourier, self.tokens, self.heads = k_nearest, temperature, fourier, tokens, heads
+        self.neighbours = neighbours
         local_dim = 3 + 6 * fourier + 1
-        self.point_mlp = _mlp([3 + (6 * fourier if tokens else 0)] + [hidden] * enc_layers)
+        self.point_mlp = _mlp([3 + (6 * fourier if tokens else 0) + int(neighbours)] + [hidden] * enc_layers)
         self.to_code = nn.Linear(hidden, code_dim)
         self.empty_code = nn.Parameter(torch.randn(max(tokens, 1), code_dim).squeeze(0) * 0.02)
         if tokens:
@@ -85,6 +89,8 @@ class BoneFieldAE(nn.Module):
         """
         origin, rot, scale = joint_frames(joints, parents, joint_mask)
         B, J = joints.shape[:2]
+        if self.neighbours:
+            return self._encode_with_neighbours(surface, owners, parents, joint_mask, origin, rot, scale)
         o = torch.gather(origin, 1, owners[..., None].expand(-1, -1, 3))
         R = torch.gather(rot, 1, owners[..., None, None].expand(-1, -1, 3, 3))
         s = torch.gather(scale, 1, owners)
@@ -96,6 +102,31 @@ class BoneFieldAE(nn.Module):
             return self._attend(h, owners, has_points)
         pooled = torch.full((B, J, h.shape[-1]), float("-inf"), device=h.device, dtype=h.dtype)
         pooled = pooled.scatter_reduce(1, owners[..., None].expand_as(h), h, reduce="amax", include_self=True)
+        codes = self.to_code(torch.where(has_points[..., None], pooled, torch.zeros_like(pooled)))
+        return torch.where(has_points[..., None], codes, self.empty_code.to(codes.dtype).expand_as(codes))
+
+    def _encode_with_neighbours(self, surface, owners, parents, joint_mask, origin, rot, scale) -> torch.Tensor:
+        """(B,J,C): each joint max-pools its own points and those of its parent and children, all in its own frame."""
+        B, N = owners.shape
+        J = parents.shape[1]
+        eye = torch.eye(J, dtype=torch.bool, device=parents.device)
+        is_parent = parents[:, None, :] == torch.arange(J, device=parents.device)[None, :, None]     # [b,j,o]: j parent of o
+        adjacent = (eye | is_parent | is_parent.transpose(1, 2)) & joint_mask[:, :, None] & joint_mask[:, None, :]
+        D = int(adjacent.sum(-1).max())
+        # For each owner o, the joints that pool its points (any order: they are max-pooled), padded with invalid entries
+        order = torch.sort((~adjacent).to(torch.int8), dim=-1, stable=True).indices[..., :D]          # (B,J,D)
+        takers_valid = torch.gather(adjacent, 2, order)
+        cand = torch.gather(order, 1, owners[..., None].expand(-1, -1, D))                           # (B,N,D)
+        valid = torch.gather(takers_valid, 1, owners[..., None].expand(-1, -1, D))
+        # Only the valid (point, joint) pairs go through the network: a point has 3.4 takers on average, D is the batch max
+        b, n, _ = valid.nonzero(as_tuple=True)
+        j = cand[valid]
+        local = torch.einsum("pij,pj->pi", rot[b, j], surface[b, n] - origin[b, j]) / scale[b, j][:, None]
+        own = (j == owners[b, n]).to(local.dtype)
+        h = self.point_mlp(torch.cat([local, own[:, None]], dim=-1))
+        pooled = torch.full((B * J, h.shape[-1]), float("-inf"), device=h.device, dtype=h.dtype)
+        pooled = pooled.scatter_reduce(0, (b * J + j)[:, None].expand_as(h), h, reduce="amax", include_self=True).view(B, J, -1)
+        has_points = torch.isfinite(pooled[..., 0])
         codes = self.to_code(torch.where(has_points[..., None], pooled, torch.zeros_like(pooled)))
         return torch.where(has_points[..., None], codes, self.empty_code.to(codes.dtype).expand_as(codes))
 

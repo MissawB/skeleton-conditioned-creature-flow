@@ -36,10 +36,10 @@ def test_joint_without_points_gets_empty_code():
     assert torch.isfinite(codes).all()
 
 
-@pytest.mark.parametrize("tokens", [0, 4])
-def test_padded_joints_are_ignored(tokens):
+@pytest.mark.parametrize("tokens,neighbours", [(0, False), (4, False), (0, True)])
+def test_padded_joints_are_ignored(tokens, neighbours):
     torch.manual_seed(0)
-    m = BoneFieldAE(tokens=tokens).eval()
+    m = BoneFieldAE(tokens=tokens, neighbours=neighbours).eval()
     surface, owners, joints, parents, mask = _toy_batch()
     pj = torch.cat([joints, torch.zeros(1, 3, 3)], 1)
     pp = torch.cat([parents, torch.full((1, 3), -2)], 1)
@@ -65,11 +65,11 @@ def _sticks(n_query=2048, g=None):
     return surface, owners, joints, parents, mask, q, occ
 
 
-@pytest.mark.parametrize("tokens", [0, 4])
-def test_overfits_two_parallel_sticks(tokens):
+@pytest.mark.parametrize("tokens,neighbours", [(0, False), (4, False), (0, True)])
+def test_overfits_two_parallel_sticks(tokens, neighbours):
     torch.manual_seed(0)
     g = torch.Generator().manual_seed(0)
-    m = BoneFieldAE(code_dim=32, hidden=64, tokens=tokens)
+    m = BoneFieldAE(code_dim=32, hidden=64, tokens=tokens, neighbours=neighbours)
     opt = torch.optim.Adam(m.parameters(), lr=1e-3)
     for _ in range(400):
         surface, owners, joints, parents, mask, q, occ = _sticks(g=g)
@@ -97,3 +97,35 @@ def test_token_codes_only_see_their_own_points():
     a, b = m.encode(surface, owners, joints, parents, mask), m.encode(moved, owners, joints, parents, mask)
     assert torch.allclose(a[0, 0], b[0, 0], atol=1e-6) and torch.allclose(a[0, 2], b[0, 2], atol=1e-6)
     assert not torch.allclose(a[0, 1], b[0, 1], atol=1e-4)
+
+
+def _chain():
+    # four joints in a chain 0-1-2-3, each owning a few points around itself
+    g = torch.Generator().manual_seed(0)
+    joints = torch.tensor([[[0., 0, 0], [0., 0.3, 0], [0., 0.6, 0], [0., 0.9, 0]]])
+    parents = torch.tensor([[-1, 0, 1, 2]])
+    owners = torch.arange(4).repeat_interleave(16)[None]
+    surface = joints[0, owners[0]][None] + 0.05 * torch.randn(1, 64, 3, generator=g)
+    return surface, owners, joints, parents, torch.ones(1, 4, dtype=torch.bool)
+
+
+def test_neighbour_codes_see_parent_and_children_only():
+    torch.manual_seed(0)
+    m = BoneFieldAE(code_dim=16, neighbours=True).eval()
+    surface, owners, joints, parents, mask = _chain()
+    moved = surface.clone()
+    moved[owners == 2] += 0.03                      # reshape joint 2: joints 1, 2, 3 see it, joint 0 does not
+    a, b = m.encode(surface, owners, joints, parents, mask), m.encode(moved, owners, joints, parents, mask)
+    assert torch.allclose(a[0, 0], b[0, 0], atol=1e-6)
+    for j in (1, 2, 3):
+        assert not torch.allclose(a[0, j], b[0, j], atol=1e-4)
+
+
+def test_joint_without_own_points_reads_its_neighbours():
+    torch.manual_seed(0)
+    m = BoneFieldAE(code_dim=16, neighbours=True).eval()
+    surface, owners, joints, parents, mask = _chain()
+    keep = owners[0] != 3                           # joint 3 owns nothing but its parent 2 has points
+    codes = m.encode(surface[:, keep], owners[:, keep], joints, parents, mask)
+    assert torch.isfinite(codes).all() and not torch.equal(codes[0, 3], m.empty_code)
+    assert torch.isfinite(m(surface, owners, joints, parents, mask, torch.tensor([[[50., 50, 50]]]))).all()
