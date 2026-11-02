@@ -13,6 +13,7 @@ GROUND_FRAC = 0.1     # a chain whose end is this close (share of the height) to
 UNMATCHED_COST = 0.6  # cost of leaving a chain unmatched, against start + end + length distances in unit-sphere units
 DESC_RATIO = 3        # two chains whose subtrees differ more than this (plus 2 joints) never match
 SIDE_EPS = 0.05       # chains farther than this from the mid-plane have a side, and never match the other side
+MAX_SKIP = 2          # trunk chains a match may reach through, below a matched pair
 BIG = 1e6
 
 
@@ -88,18 +89,34 @@ def _cost(fa: dict, fb: dict) -> float:
                  + abs(fa["length"] - fb["length"]))
 
 
+def _frontier(kids: list, feats: list, i: int, used: set) -> list:
+    """Chains a match below chain i may take: its child chains, and below them through trunk chains (not on the ground,
+    not appendages) down to MAX_SKIP levels, so that a spine cut in more chains in one parent still meets the other."""
+    out, queue = [], [(k, 0) for k in kids[i]]
+    while queue:
+        c, depth = queue.pop(0)
+        if c in used:
+            continue
+        out.append(c)
+        if depth < MAX_SKIP and kids[c] and not feats[c]["ground"] and not feats[c]["appendage"]:
+            queue.extend((k, depth + 1) for k in kids[c])
+    return out
+
+
 def match_chains(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost: float = UNMATCHED_COST) -> dict:
     """
-    Chain index of A -> chain index of B. The roots match; the child chains of each matched pair are assigned by the
-    Hungarian algorithm with an unmatched option, and an unmatched chain takes its whole subtree with it.
+    Chain index of A -> chain index of B. The roots match; below each matched pair, the chains of both frontiers are
+    assigned by the Hungarian algorithm with an unmatched option. An unmatched chain with no matched descendant takes
+    its whole subtree with it; one with a matched descendant stays in the child as a virtual chain (see fuse).
     """
     fa, fb = chain_features(a, ca), chain_features(b, cb)
     kids_a = [[k for k, c in enumerate(ca) if c.parent == i] for i in range(len(ca))]
     kids_b = [[k for k, c in enumerate(cb) if c.parent == j] for j in range(len(cb))]
     matched, queue = {0: 0}, [(0, 0)]
+    used_a, used_b = {0}, {0}
     while queue:
         i, j = queue.pop(0)
-        ra, rb = kids_a[i], kids_b[j]
+        ra, rb = _frontier(kids_a, fa, i, used_a), _frontier(kids_b, fb, j, used_b)
         n, m = len(ra), len(rb)
         if n == 0 or m == 0:
             continue
@@ -110,11 +127,23 @@ def match_chains(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost: f
         cost[np.arange(n), m + np.arange(n)] = unmatched_cost      # row x left unmatched
         cost[n + np.arange(m), np.arange(m)] = unmatched_cost      # column y left unmatched
         rows, cols = linear_sum_assignment(cost)
-        for r, c in zip(rows, cols):
+        for r, c in sorted(zip(rows, cols)):
             if r < n and c < m and cost[r, c] < BIG:
                 matched[ra[r]] = rb[c]
+                used_a.add(ra[r]); used_b.add(rb[c])
                 queue.append((ra[r], rb[c]))
     return matched
+
+
+def _virtual(chains: list, matched: set) -> set:
+    """Unmatched chains with a matched descendant chain: they carry it, so they stay present."""
+    out = set()
+    for k in matched:
+        p = chains[k].parent
+        while p >= 0 and p not in matched:
+            out.add(p)
+            p = chains[p].parent
+    return out
 
 
 @dataclass
@@ -180,50 +209,79 @@ def _union(ta: np.ndarray, tb: np.ndarray) -> list:
 def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p) -> Child:
     """
     Child skeleton for weight w of A (1 - w of B). Matched chains: union of both parents' arc parameters, positions
-    lerped. Unmatched chains with their subtrees: shrunk towards their attach as in training (attach + p (joint - attach)),
-    with presence p = presence_curve(weight of their parent). The topology depends only on A and B.
+    lerped. Virtual chains (unmatched, carrying a matched descendant): present, their other side collapsed on their
+    attach, as CharacterMixer's virtual bones. Unmatched chains with their subtrees: shrunk towards their attach as in
+    training (attach + p (joint - attach)), with presence p = presence_curve(weight of their parent). The topology
+    depends only on A and B.
     """
     ca, cb = split_chains(a.parents), split_chains(b.parents)
     matched = match_chains(a, ca, b, cb)
-    joints, parents, presence, origin_a, origin_b, from_a, from_b = [], [], [], [], [], [], []
+    virtual_a, virtual_b = _virtual(ca, set(matched)), _virtual(cb, set(matched.values()))
+    pos_a, pos_b, parents, presence, origin_a, origin_b, from_a, from_b = [], [], [], [], [], [], [], []
     a2c, b2c = {}, {}
 
-    def add(x, parent, p, oa, ob, fa=False, fb=False):
+    def add(xa, xb, parent, p, oa, ob):
+        pos_a.append(np.asarray(xa, np.float64)); pos_b.append(np.asarray(xb, np.float64)); parents.append(parent)
+        presence.append(p); origin_a.append(oa); origin_b.append(ob); from_a.append(False); from_b.append(False)
+        return len(parents) - 1
+
+    def ready(kind, k):
+        if kind == "m":
+            return ca[k].attach < 0 or (ca[k].attach in a2c and cb[matched[k]].attach in b2c)
+        return ca[k].attach in a2c if kind == "va" else cb[k].attach in b2c
+
+    # A chain is built once the joint it hangs from is in the child, in each parent it comes from
+    pending = [("m", i) for i in sorted(matched)] + [("va", k) for k in sorted(virtual_a)] + \
+              [("vb", k) for k in sorted(virtual_b)]
+    while pending:
+        item = next((it for it in pending if ready(*it)), None)
+        if item is None:
+            raise RuntimeError("chimera fusion: a chain hangs from no joint of the child")
+        pending.remove(item)
+        kind, k = item
+        if kind == "m":
+            c, d = ca[k], cb[matched[k]]
+            line_a, ta, na = _line(a, c)
+            line_b, tb, nb = _line(b, d)
+            parent = a2c[c.attach] if c.attach >= 0 else -1
+            for t, ka, kb in _union(na, nb):
+                ja, jb = (int(c.nodes[ka]) if ka >= 0 else -1), (int(d.nodes[kb]) if kb >= 0 else -1)
+                parent = add(_at(line_a, ta, t), _at(line_b, tb, t), parent, 1.0, ja, jb)
+                if ja >= 0:
+                    a2c[ja] = parent
+                if jb >= 0:
+                    b2c[jb] = parent
+        elif kind == "va":
+            parent = a2c[ca[k].attach]
+            other = pos_b[parent]
+            for j in ca[k].nodes:
+                parent = a2c[int(j)] = add(a.joints[j], other, parent, 1.0, int(j), -1)
+        else:
+            parent = b2c[cb[k].attach]
+            other = pos_a[parent]
+            for j in cb[k].nodes:
+                parent = b2c[int(j)] = add(other, b.joints[j], parent, 1.0, -1, int(j))
+    joints = [w * xa + (1 - w) * xb for xa, xb in zip(pos_a, pos_b)]
+
+    def grow(x, parent, p, oa, ob, fa, fb):
         joints.append(x); parents.append(parent); presence.append(p)
         origin_a.append(oa); origin_b.append(ob); from_a.append(fa); from_b.append(fb)
         return len(joints) - 1
 
-    for i, c in enumerate(ca):                         # breadth first: a matched chain's parent chain comes first
-        if i not in matched:
-            continue
-        d = cb[matched[i]]
-        line_a, ta, na = _line(a, c)
-        line_b, tb, nb = _line(b, d)
-        parent = a2c[c.attach] if c.attach >= 0 else -1
-        for t, ka, kb in _union(na, nb):
-            x = w * _at(line_a, ta, t) + (1 - w) * _at(line_b, tb, t)
-            ja, jb = (int(c.nodes[ka]) if ka >= 0 else -1), (int(d.nodes[kb]) if kb >= 0 else -1)
-            parent = add(x, parent, 1.0, ja, jb)
-            if ja >= 0:
-                a2c[ja] = parent
-            if jb >= 0:
-                b2c[jb] = parent
-
     presence_a, presence_b = np.ones(len(a.parents), np.float32), np.ones(len(b.parents), np.float32)
-    joints_arr = lambda: np.array(joints)
-    for skel, chains, own, to_child, weight, side in ((a, ca, set(matched), a2c, w, "a"),
-                                                      (b, cb, set(matched.values()), b2c, 1 - w, "b")):
+    for skel, chains, own, to_child, weight, side in ((a, ca, set(matched) | virtual_a, a2c, w, "a"),
+                                                      (b, cb, set(matched.values()) | virtual_b, b2c, 1 - w, "b")):
         p = float(presence_curve(weight))
         children = _children(skel.parents)
         for k, c in enumerate(chains):
             if k in own or c.parent not in own:          # only the top chain of each unmatched subtree
                 continue
-            anchor = joints_arr()[to_child[c.attach]]
+            anchor = joints[to_child[c.attach]]
             stack = [int(c.nodes[0])]
             while stack:
                 j = stack.pop(0)
                 x = anchor + p * (skel.joints[j] - skel.joints[c.attach])
-                to_child[j] = add(x, to_child[int(skel.parents[j])], p, j if side == "a" else -1,
+                to_child[j] = grow(x, to_child[int(skel.parents[j])], p, j if side == "a" else -1,
                                   j if side == "b" else -1, side == "a", side == "b")
                 (presence_a if side == "a" else presence_b)[j] = p
                 stack.extend(children[j])

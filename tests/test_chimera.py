@@ -135,9 +135,12 @@ def test_fuse_topology_does_not_depend_on_w():
 
 
 def test_fuse_ends_are_the_parents():
-    for w, own, other, origin, other_origin in ((1.0, dog(), bird(), "origin_a", "origin_b"),
-                                                 (0.0, bird(), dog(), "origin_b", "origin_a")):
-        child = fuse(dog(), bird(), w)
+    _ends_are_the_parents(dog(), bird())
+
+
+def _ends_are_the_parents(a, b):
+    for w, own, origin in ((1.0, a, "origin_a"), (0.0, b, "origin_b")):
+        child = fuse(a, b, w)
         o = getattr(child, origin)
         assert np.allclose(child.joints[o >= 0], own.joints[o[o >= 0]], atol=1e-6)
         assert set(o[o >= 0].tolist()) == set(range(len(own.parents)))
@@ -184,3 +187,41 @@ def test_fuse_keeps_appendage_bones():
     b.appendage = flags
     child = fuse(dog(), b, 0.5)
     assert set(np.where(flags)[0]) <= set(child.origin_b.tolist())
+
+
+# The dog's spine has an extra chain before the chest (spineA 1, with a small appendage 13); the bird's legs hang from
+# its chest like the dog's front legs: matching must reach two levels down through trunk chains
+DOG2_PARENTS = np.array([-1, 0, 1, 2, 3, 2, 5, 2, 7, 0, 9, 0, 11, 1])
+DOG2_JOINTS = np.array([[0, 0, 0], [0.25, 0.1, 0], [0.5, 0.1, 0], [0.7, 0.3, 0], [0.8, 0.5, 0],
+                        [0.5, -0.5, 0.2], [0.5, -1, 0.2], [0.5, -0.5, -0.2], [0.5, -1, -0.2],
+                        [0, -0.5, 0.2], [0, -1, 0.2], [0, -0.5, -0.2], [0, -1, -0.2], [0.25, -0.1, 0]], float)
+BIRD2_PARENTS = np.array([-1, 0, 1, 2, 1, 4, 1, 6, 0, 1, 9, 1, 11])
+BIRD2_JOINTS = np.array([[0, 0, 0], [0.4, 0.1, 0], [0.6, 0.4, 0], [0.7, 0.6, 0], [0.4, -0.5, 0.15], [0.4, -1, 0.15],
+                         [0.4, -0.5, -0.15], [0.4, -1, -0.15], [-0.4, 0, 0], [0.4, 0.3, 0.3], [0.4, 0.3, 0.6],
+                         [0.4, 0.3, -0.3], [0.4, 0.3, -0.6]], float)
+
+
+def dog2():
+    flags = np.zeros(14, bool)
+    flags[13] = True
+    return Skeleton(DOG2_JOINTS.copy(), DOG2_PARENTS.copy(), flags)
+
+
+def bird2():
+    return Skeleton(BIRD2_JOINTS.copy(), BIRD2_PARENTS.copy(), np.zeros(13, bool))
+
+
+def test_match_reaches_below_an_extra_trunk_chain():
+    ca, cb, m = _match(dog2(), bird2())
+    pairs = {nodes_of(ca)[i]: nodes_of(cb)[j] for i, j in m.items()}
+    assert pairs.get((5, 6)) == (4, 5) and pairs.get((7, 8)) == (6, 7)   # front legs <-> bird legs, same sides
+    assert pairs.get((3, 4)) == (2, 3)                                     # necks
+
+
+def test_fuse_keeps_a_skipped_trunk_chain_present():
+    for w in (0.0, 0.5, 1.0):
+        child = fuse(dog2(), bird2(), w)
+        assert (child.presence[np.isin(child.origin_a, [1, 2])] == 1).all()
+        assert np.isin([1, 2], child.origin_a).all()
+        assert child.presence_a[1] == 1 and child.presence_a[2] == 1
+    _ends_are_the_parents(dog2(), bird2())
