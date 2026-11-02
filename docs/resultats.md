@@ -598,3 +598,33 @@ Prototype de l'étape 3, sans aucun entraînement, sur `appendage_v1` (conceptio
 - Un seul des deux parents peut atteindre un membre en sautant des segments de tronc ; quand les deux le devraient, le membre reste non apparié.
 
 ![chimères](axl/chimera.png)
+
+## Chimères à plusieurs parents, traits tirés au hasard
+
+Suite du prototype à deux parents, toujours sans entraînement, sur `appendage_v1` (conception : `docs/superpowers/specs/2026-11-03-chimeres-n-parents-design.md`).
+
+**Protocole** (`data/axl/chimera_n.py`, `scripts/chimera_n_plates.py`) :
+- un squelette commun est construit en fusionnant les parents un à un dans l'ordre de la liste ; chaque articulation garde sa position chez chaque parent et la façon dont il y participe ; la topologie ne dépend donc que de l'ordre des parents, jamais des pourcentages ni du tirage ;
+- le squelette est découpé en parties : le corps (chemin de la colonne jusqu'à la tête), la tête (avec mâchoire, oreilles, cornes), et chaque membre entier ; chaque partie reçoit ses propres poids `w'_i ∝ w_i · exp(0.8 ε_i)`, `ε` fixé par la graine, partagé par les parties en miroir ;
+- une seule formule relative place chaque articulation par rapport à son parent : elle mélange les parties communes, rétrécit les parties propres à certains parents et accroche chaque partie au corps quel que soit son tirage. Avec deux parents et sans hasard, elle redonne exactement la fusion à deux parents (vérifié par les tests) ;
+- code de forme : codes des parents lus sur leur nuage après effacement de leurs parties, mélangés selon les poids globaux et renormalisés ;
+- trois mélanges composés à la main (poids égaux) sur 4 tirages plus un sans hasard, et 30 recettes du mode aléatoire (2 à 4 parents du jeu de test, au plus un humanoïde, poids de Dirichlet).
+
+| mélange | articulations parents → enfant | part perçue moyenne (écart entre tirages) | sans hasard | plus grand saut / saut médian | squelette commun | génération |
+|---|---|---|---|---|---|---|
+| chien + oiseau + abeille | 46, 62, 95 → 188 | 0.39 · 0.30 · 0.31 (± 0.08 · 0.04 · 0.07) | 0.37 · 0.31 · 0.33 | 1.1 | 71 ms | 2.1 s |
+| girafe + poisson + crocodile | 37, 38, 67 → 133 | 0.36 · 0.43 · 0.21 (± 0.07 · 0.06 · 0.01) | 0.35 · 0.45 · 0.20 | 1.2 | 36 ms | 2.1 s |
+| loup + fée ailée + éléphant + rat | 31, 66, 68, 35 → 186 | 0.22 · 0.25 · 0.19 · 0.34 (± 0.02 · 0.08 · 0.02 · 0.05) | 0.22 · 0.23 · 0.21 · 0.34 | 1.1 | 46 ms | 2.1 s |
+
+(Génération sur le GPU local, 8192 points ; « squelette commun » = temps de construction, fait une fois par liste de parents.)
+
+**Lecture** :
+- **Les pourcentages restent respectés** : sur les 30 recettes aléatoires, la corrélation entre poids globaux et parts perçues est de **0.79**. À poids égaux, chaque parent garde une part proche de 1/N, sauf le crocodile (0.21) et le rat (0.34).
+- **Le hasard se voit** : d'un tirage à l'autre, la part perçue d'un parent bouge de 0.01 à 0.08, et la planche montre des silhouettes nettement différentes pour une même recette (`docs/axl/chimera_n.png`), sans membre coupé entre deux parents ni ailes de tailles différentes.
+- **Le curseur reste continu** à graine fixe (plus grand saut ≤ 1.2 fois le saut médian).
+- **L'ordre des parents compte** : chien + oiseau + abeille pris dans l'ordre inverse donne un squelette de 192 articulations au lieu de 188, et un enfant à 0.093 (Chamfer) du premier, soit l'ordre de grandeur d'un tirage différent. C'est le prix d'une topologie indépendante des poids.
+- **Les squelettes communs grossissent** : 133 à 188 articulations pour les mélanges choisis, jusqu'à 286 dans les recettes aléatoires, contre 30 à 100 pour les rigs d'entraînement. La génération reste à 2.1 s.
+- **Point faible : à 3 ou 4 parents, l'enfant sort souvent plus petit et plus ramassé que ses parents** (planche aléatoire, `docs/axl/chimera_random.png`). Chaque partie propre à un seul parent est rétrécie à son poids (environ 1/N), et peu de parties sont communes à tous les parents. Ce n'est pas l'aspect « hérissé » redouté, mais l'inverse : l'enfant perd de son volume. Pistes : une courbe de présence qui rétrécit moins (par exemple `√p`), ou ne garder, pour les parties propres, que celles des parents les plus lourds.
+
+![chimères à plusieurs parents](axl/chimera_n.png)
+![recettes aléatoires](axl/chimera_random.png)
