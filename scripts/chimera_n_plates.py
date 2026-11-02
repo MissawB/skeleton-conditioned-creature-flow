@@ -151,11 +151,18 @@ def main():
         k = len(union.parents)
         if k > largest[0]:
             largest = (k, float(np.median(gen_s)))
+        # Densification: parent 1 generated on the common skeleton at weight 1, against its own skeleton
+        alone = child_cloud(fm, ds, Recipe(uuids, list(names), list(np.eye(len(uuids))[0]), 0, 0.0), args.points, index,
+                            union)[0]
+        from scripts.parts_plates import chamfer
+        densify = {"gap": chamfer(alone, parents[0]), "parents_gap": chamfer(parents[0], parents[1]),
+                   "draws_gap": chamfer(draws[0][0], draws[1][0])}
         mixes.append({"labels": list(names), "uuids": uuids,
                       "joints": [len(skeleton_of(ds, index[u]).parents) for u in uuids] + [k],
                       "shares": [s.tolist() for s in shares[:DRAWS]], "share_no_chance": shares[DRAWS].tolist(),
                       "share_mean": np.mean(shares[:DRAWS], 0).tolist(), "share_spread": np.std(shares[:DRAWS], 0).tolist(),
-                      "continuity": continuity(slider), "union_s": union_s, "generate_s": float(np.median(gen_s))})
+                      "continuity": continuity(slider), "union_s": union_s, "generate_s": float(np.median(gen_s)),
+                      "densify": densify})
         mix_rows.append((names, parents, draws))
         m = mixes[-1]
         print(f"{' + '.join(names)}: {k} joints, shares {np.round(m['share_mean'], 2)} ± {np.round(m['share_spread'], 2)}, "
@@ -164,22 +171,30 @@ def main():
     # The first mix with the parents' order reversed
     names = MIX_LABELS[0][::-1]
     uuids = [labels[n] for n in names]
-    reversed_gen, reversed_child = child_cloud(fm, ds, Recipe(uuids, list(names), [1 / 3] * 3, 0), args.points, index)
-    forward = mix_rows[0][2][0][0]
+    # Without chance, so that only the order differs (draws of two orders have different parts, hence different eps)
+    reversed_gen, reversed_child = child_cloud(fm, ds, Recipe(uuids, list(names), [1 / 3] * 3, 0, 0.0), args.points, index)
+    forward = mix_rows[0][2][DRAWS][0]
     from scripts.parts_plates import chamfer
-    order = {"labels": list(names), "joints": len(reversed_child.parents), "chamfer_to_forward": chamfer(reversed_gen, forward)}
+    order = {"labels": list(names), "joints": len(reversed_child.parents), "chamfer_to_forward": chamfer(reversed_gen, forward),
+             "draws_gap": mixes[0]["densify"]["draws_gap"]}
 
+    largest = (largest[0], largest[1], float("nan"))
     rng = np.random.default_rng(2026)
     randoms, random_rows = [], []
     for r in range(NUM_RANDOM_MEASURE):
         recipe = random_recipe(ds, rng)
+        if _device == "cuda":
+            torch.cuda.reset_peak_memory_stats()
+        start = time.perf_counter()
         gen, child = child_cloud(fm, ds, recipe, args.points, index)
+        seconds = time.perf_counter() - start
+        memory = torch.cuda.max_memory_allocated() / 2 ** 20 if _device == "cuda" else float("nan")
         parents = [parent_gen(u) for u in recipe.uuids]
         shares = perceived_shares(gen, parents)
         randoms.append({"recipe": str(recipe), "uuids": recipe.uuids, "weights": recipe.weights, "seed": recipe.seed,
-                        "shares": shares.tolist(), "joints": len(child.parents)})
+                        "shares": shares.tolist(), "joints": len(child.parents), "seconds": seconds, "gpu_mb": memory})
         if len(child.parents) > largest[0]:
-            largest = (len(child.parents), float("nan"))
+            largest = (len(child.parents), seconds, memory)
         if r < NUM_RANDOM_PLATE:
             random_rows.append((recipe, parents, gen))
     weights_all = np.concatenate([r["weights"] for r in randoms])
@@ -191,7 +206,7 @@ def main():
     with open(f"{args.out}_n.json", "w", encoding="utf-8") as f:
         json.dump({"checkpoint": args.checkpoint, "points": args.points, "dose": DOSE, "mixes": mixes, "reversed_order": order,
                    "random": randoms, "random_correlation": correlation,
-                   "largest_skeleton": {"joints": largest[0], "generate_s": largest[1]}}, f, indent=1, ensure_ascii=False)
+                   "largest_skeleton": {"joints": largest[0], "child_s": largest[1], "gpu_mb": largest[2]}}, f, indent=1, ensure_ascii=False)
     draw_plates(mix_rows, random_rows, args.out)
     print(f"{args.out}_n.json, {args.out}_n.png, {args.out}_random.png")
 

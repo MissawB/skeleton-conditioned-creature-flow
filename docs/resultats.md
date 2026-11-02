@@ -575,22 +575,22 @@ Prototype de l'étape 3, sans aucun entraînement, sur `appendage_v1` (conceptio
 
 | couple | articulations A / B / enfant | part de A à 80/20 · 50/50 · 20/80 | plus grand saut / saut médian | écart dû à la densification A / B (écart entre parents) | fusion | génération |
 |---|---|---|---|---|---|---|
-| chien–oiseau | 46 / 62 / 103 | 0.77 · 0.56 · 0.33 | 1.6 | 0.013 / 0.043 (0.221) | 7 ms | 1.9 s |
-| éléphant–crocodile | 68 / 67 / 130 | 0.71 · 0.56 · 0.32 | 1.2 | 0.026 / 0.036 (0.226) | 8 ms | 1.9 s |
-| girafe–poisson | 37 / 38 / 71 | 0.83 · 0.53 · 0.17 | 1.2 | 0.006 / 0.023 (0.369) | 4 ms | 1.9 s |
-| rat–abeille | 35 / 95 / 124 | 0.82 · 0.60 · 0.25 | 1.2 | 0.020 / 0.028 (0.361) | 8 ms | 1.9 s |
-| loup–fée ailée | 31 / 66 / 92 | 0.87 · 0.54 · 0.15 | 1.1 | 0.038 / 0.015 (0.556) | 7 ms | 1.9 s |
-| mouton–serpent de mer | 59 / 65 / 120 | 0.65 · 0.43 · 0.20 | 1.4 | 0.034 / 0.019 (0.335) | 9 ms | 1.9 s |
+| chien–oiseau | 46 / 62 / 104 | 0.74 · 0.55 · 0.35 | 1.5 | 0.019 / 0.040 (0.221) | 7 ms | 1.9 s |
+| éléphant–crocodile | 68 / 67 / 130 | 0.70 · 0.56 · 0.31 | 1.3 | 0.024 / 0.036 (0.226) | 9 ms | 1.9 s |
+| girafe–poisson | 37 / 38 / 71 | 0.83 · 0.53 · 0.17 | 1.2 | 0.006 / 0.023 (0.369) | 5 ms | 1.9 s |
+| rat–abeille | 35 / 95 / 127 | 0.85 · 0.68 · 0.26 | 1.3 | 0.000 / 0.023 (0.361) | 5 ms | 1.9 s |
+| loup–fée ailée | 31 / 66 / 94 | 0.86 · 0.57 · 0.15 | 1.2 | 0.024 / 0.013 (0.556) | 5 ms | 1.9 s |
+| mouton–serpent de mer | 59 / 65 / 121 | 0.62 · 0.48 · 0.31 | 1.5 | 0.031 / 0.000 (0.335) | 7 ms | 1.9 s |
 
-(Génération sur le GPU local, 8192 points, 10 pas d'Euler.)
+(Génération sur le GPU local, 8192 points, 10 pas d'Euler. Chiffres refaits le 2026-11-03 après la correction de l'appariement d'un parent avec lui-même.)
 
 **Lecture** :
-- **Le curseur est continu** : aucun saut, le plus grand pas ne dépasse jamais 1.6 fois le pas médian du couple. La topologie de l'enfant ne change pas avec le poids, c'était le but.
-- **Les pourcentages sont respectés** : la part perçue monte régulièrement avec le poids, et 80/20 reste nettement du côté du parent majoritaire (0.62 à 0.87). L'anti-but « 90/10 donne 50/50 » n'apparaît pas ; seul le mouton est un peu tiré vers le serpent (0.65 à 80/20).
-- **La densification du squelette gêne peu** : générer un parent sur le squelette de l'enfant à 100 % plutôt que sur son vrai squelette ne change la forme que de 0.006 à 0.043, contre 0.22 à 0.56 entre les deux parents.
+- **Le curseur est continu** : aucun saut, le plus grand pas ne dépasse jamais 1.5 fois le pas médian du couple. La topologie de l'enfant ne change pas avec le poids, c'était le but.
+- **Les pourcentages sont respectés** : la part perçue monte régulièrement avec le poids, et 80/20 reste nettement du côté du parent majoritaire (0.62 à 0.87). L'anti-but « 90/10 donne 50/50 » n'apparaît pas ; seul le mouton est un peu tiré vers le serpent (0.62 à 80/20), et le rat domine l'abeille à 50/50 (0.68).
+- **La densification du squelette gêne peu** : générer un parent sur le squelette de l'enfant à 100 % plutôt que sur son vrai squelette ne change la forme que de 0 à 0.040, contre 0.22 à 0.56 entre les deux parents.
 - **La colonne sans code ressemble beaucoup à l'enfant avec code** : à ce stade, c'est le squelette fusionné qui fait la chimère.
 - **Planche** : à 80/20, le chien reste un chien, les parties de l'oiseau ne sont que de petits os rouges ; la girafe se couche progressivement en poisson ; le rat prend les ailes de l'abeille. Les couples quadrupède–bipède (loup–fée) ou à peu de chaînes communes (éléphant–crocodile, mouton–serpent : 51 à 61 articulations non appariées sur 60 à 70) ressemblent davantage à un parent qui s'efface pendant que l'autre pousse qu'à une vraie fusion des traits. C'est le point à juger.
-- La fusion prend 4 à 9 ms : elle tiendra dans la visionneuse.
+- La fusion prend 5 à 9 ms : elle tiendra dans la visionneuse.
 - **Vérifié sur 300 couples tirés au hasard dans le jeu de test** : aucun blocage, et à chaque extrémité l'enfant a exactement les articulations et les os du parent (avec en plus, au plus, des articulations posées sur ses os ou confondues avec elles).
 
 **Limites connues** :
@@ -610,21 +610,21 @@ Suite du prototype à deux parents, toujours sans entraînement, sur `appendage_
 - code de forme : codes des parents lus sur leur nuage après effacement de leurs parties, mélangés selon les poids globaux et renormalisés ;
 - trois mélanges composés à la main (poids égaux) sur 4 tirages plus un sans hasard, et 30 recettes du mode aléatoire (2 à 4 parents du jeu de test, au plus un humanoïde, poids de Dirichlet).
 
-| mélange | articulations parents → enfant | part perçue moyenne (écart entre tirages) | sans hasard | plus grand saut / saut médian | squelette commun | génération |
-|---|---|---|---|---|---|---|
-| chien + oiseau + abeille | 46, 62, 95 → 188 | 0.39 · 0.30 · 0.31 (± 0.08 · 0.04 · 0.07) | 0.37 · 0.31 · 0.33 | 1.1 | 71 ms | 2.1 s |
-| girafe + poisson + crocodile | 37, 38, 67 → 133 | 0.36 · 0.43 · 0.21 (± 0.07 · 0.06 · 0.01) | 0.35 · 0.45 · 0.20 | 1.2 | 36 ms | 2.1 s |
-| loup + fée ailée + éléphant + rat | 31, 66, 68, 35 → 186 | 0.22 · 0.25 · 0.19 · 0.34 (± 0.02 · 0.08 · 0.02 · 0.05) | 0.22 · 0.23 · 0.21 · 0.34 | 1.1 | 46 ms | 2.1 s |
+| mélange | articulations parents → enfant | part perçue moyenne (écart entre tirages) | sans hasard | plus grand saut / saut médian | densification | squelette commun | génération |
+|---|---|---|---|---|---|---|---|
+| chien + oiseau + abeille | 46, 62, 95 → 195 | 0.37 · 0.30 · 0.33 (± 0.04 · 0.02 · 0.02) | 0.36 · 0.30 · 0.34 | 1.6 | 0.023 | 69 ms | 2.1 s |
+| girafe + poisson + crocodile | 37, 38, 67 → 136 | 0.39 · 0.39 · 0.22 (± 0.09 · 0.07 · 0.02) | 0.37 · 0.42 · 0.21 | 1.3 | 0.017 | 34 ms | 2.1 s |
+| loup + fée ailée + éléphant + rat | 31, 66, 68, 35 → 191 | 0.22 · 0.19 · 0.18 · 0.40 (± 0.01 · 0.03 · 0.01 · 0.03) | 0.21 · 0.22 · 0.19 · 0.38 | 1.3 | 0.034 | 50 ms | 2.1 s |
 
-(Génération sur le GPU local, 8192 points ; « squelette commun » = temps de construction, fait une fois par liste de parents.)
+(Génération sur le GPU local, 8192 points ; « densification » = Chamfer entre le premier parent généré sur le squelette commun à poids 1 et sur son vrai squelette, contre 0.22 à 0.52 entre deux parents ; « squelette commun » = temps de construction, fait une fois par liste de parents.)
 
 **Lecture** :
-- **Les pourcentages restent respectés** : sur les 30 recettes aléatoires, la corrélation entre poids globaux et parts perçues est de **0.79**. À poids égaux, chaque parent garde une part proche de 1/N, sauf le crocodile (0.21) et le rat (0.34).
-- **Le hasard se voit** : d'un tirage à l'autre, la part perçue d'un parent bouge de 0.01 à 0.08, et la planche montre des silhouettes nettement différentes pour une même recette (`docs/axl/chimera_n.png`), sans membre coupé entre deux parents ni ailes de tailles différentes.
-- **Le curseur reste continu** à graine fixe (plus grand saut ≤ 1.2 fois le saut médian).
-- **L'ordre des parents compte** : chien + oiseau + abeille pris dans l'ordre inverse donne un squelette de 192 articulations au lieu de 188, et un enfant à 0.093 (Chamfer) du premier, soit l'ordre de grandeur d'un tirage différent. C'est le prix d'une topologie indépendante des poids.
-- **Les squelettes communs grossissent** : 133 à 188 articulations pour les mélanges choisis, jusqu'à 286 dans les recettes aléatoires, contre 30 à 100 pour les rigs d'entraînement. La génération reste à 2.1 s.
-- **Point faible : à 3 ou 4 parents, l'enfant sort souvent plus petit et plus ramassé que ses parents** (planche aléatoire, `docs/axl/chimera_random.png`). Chaque partie propre à un seul parent est rétrécie à son poids (environ 1/N), et peu de parties sont communes à tous les parents. Ce n'est pas l'aspect « hérissé » redouté, mais l'inverse : l'enfant perd de son volume. Pistes : une courbe de présence qui rétrécit moins (par exemple `√p`), ou ne garder, pour les parties propres, que celles des parents les plus lourds.
+- **Les pourcentages restent respectés** : sur les 30 recettes aléatoires, la corrélation entre poids globaux et parts perçues est de **0.77**. À poids égaux, chaque parent garde une part proche de 1/N, sauf le crocodile (0.22) et le rat (0.40).
+- **Le hasard se voit** : d'un tirage à l'autre, la part perçue d'un parent bouge de 0.01 à 0.09 (Chamfer de 0.04 à 0.08 entre deux tirages), et la planche montre des silhouettes nettement différentes pour une même recette (`docs/axl/chimera_n.png`), sans membre coupé entre deux parents ni ailes de tailles différentes.
+- **Le curseur reste continu** à graine fixe (plus grand saut ≤ 1.6 fois le saut médian).
+- **L'ordre des parents compte, mais moins que le hasard** : sans hasard, chien + oiseau + abeille pris dans l'ordre inverse donne un squelette de 194 articulations au lieu de 195, et un enfant à 0.051 (Chamfer) du premier, contre 0.078 entre deux tirages du même mélange. C'est le prix d'une topologie indépendante des poids.
+- **Les squelettes communs grossissent sans gêner la génération** : 136 à 195 articulations pour les mélanges choisis, jusqu'à 282 dans les recettes aléatoires, contre 30 à 100 pour les rigs d'entraînement. La recette la plus grosse se génère en 2.3 s (médiane 2.1 s) avec au plus 322 Mo de mémoire GPU, et générer un parent sur le squelette commun plutôt que sur le sien ne change sa forme que de 0.017 à 0.034.
+- **Point faible : à 3 et surtout 4 parents, l'enfant sort souvent bien plus petit et plus ramassé que ses parents** (les enfants du quatuor loup + fée + éléphant + rat sont minuscules sur `docs/axl/chimera_n.png`) (planche aléatoire, `docs/axl/chimera_random.png`). Chaque partie propre à un seul parent est rétrécie à son poids (environ 1/N), et peu de parties sont communes à tous les parents. Ce n'est pas l'aspect « hérissé » redouté, mais l'inverse : l'enfant perd de son volume. Pistes : une courbe de présence qui rétrécit moins (par exemple `√p`), ou ne garder, pour les parties propres, que celles des parents les plus lourds.
 
 ![chimères à plusieurs parents](axl/chimera_n.png)
 ![recettes aléatoires](axl/chimera_random.png)
