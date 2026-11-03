@@ -36,10 +36,10 @@ def test_joint_without_points_gets_empty_code():
     assert torch.isfinite(codes).all()
 
 
-@pytest.mark.parametrize("tokens,neighbours", [(0, False), (4, False), (0, True)])
-def test_padded_joints_are_ignored(tokens, neighbours):
+@pytest.mark.parametrize("tokens,neighbours,encoder", [(0, False, "mlp"), (4, False, "mlp"), (0, True, "mlp"), (0, False, "resnet"), (0, True, "resnet")])
+def test_padded_joints_are_ignored(tokens, neighbours, encoder):
     torch.manual_seed(0)
-    m = BoneFieldAE(tokens=tokens, neighbours=neighbours).eval()
+    m = BoneFieldAE(tokens=tokens, neighbours=neighbours, encoder=encoder).eval()
     surface, owners, joints, parents, mask = _toy_batch()
     pj = torch.cat([joints, torch.zeros(1, 3, 3)], 1)
     pp = torch.cat([parents, torch.full((1, 3), -2)], 1)
@@ -65,11 +65,11 @@ def _sticks(n_query=2048, g=None):
     return surface, owners, joints, parents, mask, q, occ
 
 
-@pytest.mark.parametrize("tokens,neighbours", [(0, False), (4, False), (0, True)])
-def test_overfits_two_parallel_sticks(tokens, neighbours):
+@pytest.mark.parametrize("tokens,neighbours,encoder", [(0, False, "mlp"), (4, False, "mlp"), (0, True, "mlp"), (0, False, "resnet"), (0, True, "resnet")])
+def test_overfits_two_parallel_sticks(tokens, neighbours, encoder):
     torch.manual_seed(0)
     g = torch.Generator().manual_seed(0)
-    m = BoneFieldAE(code_dim=32, hidden=64, tokens=tokens, neighbours=neighbours)
+    m = BoneFieldAE(code_dim=32, hidden=64, tokens=tokens, neighbours=neighbours, encoder=encoder)
     opt = torch.optim.Adam(m.parameters(), lr=1e-3)
     for _ in range(400):
         surface, owners, joints, parents, mask, q, occ = _sticks(g=g)
@@ -109,9 +109,10 @@ def _chain():
     return surface, owners, joints, parents, torch.ones(1, 4, dtype=torch.bool)
 
 
-def test_neighbour_codes_see_parent_and_children_only():
+@pytest.mark.parametrize("encoder", ["mlp", "resnet"])
+def test_neighbour_codes_see_parent_and_children_only(encoder):
     torch.manual_seed(0)
-    m = BoneFieldAE(code_dim=16, neighbours=True).eval()
+    m = BoneFieldAE(code_dim=16, neighbours=True, encoder=encoder).eval()
     surface, owners, joints, parents, mask = _chain()
     moved = surface.clone()
     moved[owners == 2] += 0.03                      # reshape joint 2: joints 1, 2, 3 see it, joint 0 does not
@@ -129,3 +130,15 @@ def test_joint_without_own_points_reads_its_neighbours():
     codes = m.encode(surface[:, keep], owners[:, keep], joints, parents, mask)
     assert torch.isfinite(codes).all() and not torch.equal(codes[0, 3], m.empty_code)
     assert torch.isfinite(m(surface, owners, joints, parents, mask, torch.tensor([[[50., 50, 50]]]))).all()
+
+
+def test_resnet_codes_only_see_their_own_points():
+    torch.manual_seed(0)
+    m = BoneFieldAE(code_dim=16, encoder="resnet").eval()
+    surface, owners, joints, parents, mask = _chain()
+    moved = surface.clone()
+    moved[owners == 2] += 0.03                      # the per-joint pooling inside the blocks must not leak across joints
+    a, b = m.encode(surface, owners, joints, parents, mask), m.encode(moved, owners, joints, parents, mask)
+    for j in (0, 1, 3):
+        assert torch.allclose(a[0, j], b[0, j], atol=1e-6)
+    assert not torch.allclose(a[0, 2], b[0, 2], atol=1e-4)

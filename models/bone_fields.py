@@ -53,22 +53,63 @@ def _mlp(sizes):
         layers += [nn.Linear(a, b), nn.SiLU()]
     return nn.Sequential(*layers[:-1])
 
+def _group_max(h: torch.Tensor, group: torch.Tensor, n_groups: int) -> torch.Tensor:
+    """(n_groups, F) max of the rows of h (P, F) in each group (P,); groups without rows hold -inf."""
+    out = torch.full((n_groups, h.shape[-1]), float("-inf"), device=h.device, dtype=h.dtype)
+    return out.scatter_reduce(0, group[:, None].expand_as(h), h, reduce="amax", include_self=True)
+
+class _ResBlock(nn.Module):
+    def __init__(self, size_in: int, size_out: int):
+        super().__init__()
+        self.fc0, self.fc1 = nn.Linear(size_in, size_out), nn.Linear(size_out, size_out)
+        self.shortcut = nn.Linear(size_in, size_out, bias=False) if size_in != size_out else nn.Identity()
+        nn.init.zeros_(self.fc1.weight)
+
+    def forward(self, x):
+        return self.shortcut(x) + self.fc1(F.silu(self.fc0(F.silu(x))))
+
+class _GroupResEncoder(nn.Module):
+    """
+    ResnetPointnet of Occupancy Networks with the pooling done per group (one joint): after each block, every point
+    also sees the max over the points of its group, so a code is built from local context, not from isolated points.
+    """
+    def __init__(self, size_in: int, hidden: int, blocks: int):
+        super().__init__()
+        self.inp = nn.Linear(size_in, 2 * hidden)
+        self.blocks = nn.ModuleList([_ResBlock(2 * hidden, hidden) for _ in range(blocks)])
+
+    def forward(self, x: torch.Tensor, group: torch.Tensor, n_groups: int) -> torch.Tensor:
+        h = self.inp(x)
+        for i, block in enumerate(self.blocks):
+            h = block(h)
+            if i < len(self.blocks) - 1:
+                h = torch.cat([h, _group_max(h, group, n_groups)[group]], dim=-1)
+        return F.silu(h)
+
 class BoneFieldAE(nn.Module):
     """
     tokens=0: each joint is one code, max-pooled from its points. tokens=M: each joint is M codes, M learned queries
     attending to the joint's points (seen with Fourier features), and a query reads its neighbours' codes by attention.
     neighbours (tokens=0 only): a joint also pools the points of its parent and children, seen in its own frame and
     flagged as not its own (COAP-like), so parts across two bones are seen by both codes.
+    encoder (tokens=0 only): "mlp" is a point MLP then one max per joint; "resnet" reads Fourier features of the local
+    points with enc_layers residual blocks of width enc_hidden (default hidden) pooled per joint in between
+    (Occupancy Networks' ResnetPointnet).
     """
     def __init__(self, code_dim: int = 64, hidden: int = 128, enc_layers: int = 3, dec_layers: int = 4, fourier: int = 6,
-                 k_nearest: int = 8, temperature: float = 0.05, tokens: int = 0, heads: int = 4, neighbours: bool = False):
+                 k_nearest: int = 8, temperature: float = 0.05, tokens: int = 0, heads: int = 4, neighbours: bool = False,
+                 encoder: str = "mlp", enc_hidden: int = 0):
         super().__init__()
         assert not (neighbours and tokens), "neighbours is only implemented for one code per joint"
+        assert encoder in ("mlp", "resnet") and not (encoder == "resnet" and tokens), "resnet is only implemented for one code per joint"
         self.k, self.temperature, self.fourier, self.tokens, self.heads = k_nearest, temperature, fourier, tokens, heads
-        self.neighbours = neighbours
+        self.neighbours, self.encoder = neighbours, encoder
         local_dim = 3 + 6 * fourier + 1
-        self.point_mlp = _mlp([3 + (6 * fourier if tokens else 0) + int(neighbours)] + [hidden] * enc_layers)
-        self.to_code = nn.Linear(hidden, code_dim)
+        if encoder == "resnet":
+            self.point_net = _GroupResEncoder(3 + 6 * fourier + int(neighbours), enc_hidden or hidden, enc_layers)
+        else:
+            self.point_mlp = _mlp([3 + (6 * fourier if tokens else 0) + int(neighbours)] + [hidden] * enc_layers)
+        self.to_code = nn.Linear((enc_hidden or hidden) if encoder == "resnet" else hidden, code_dim)
         self.empty_code = nn.Parameter(torch.randn(max(tokens, 1), code_dim).squeeze(0) * 0.02)
         if tokens:
             self.token_queries = nn.Parameter(torch.randn(tokens, hidden) * 0.02)
@@ -95,6 +136,10 @@ class BoneFieldAE(nn.Module):
         R = torch.gather(rot, 1, owners[..., None, None].expand(-1, -1, 3, 3))
         s = torch.gather(scale, 1, owners)
         local = torch.einsum("bnij,bnj->bni", R, surface - o) / s[..., None]
+        if self.encoder == "resnet":
+            group = (torch.arange(B, device=owners.device)[:, None] * J + owners).reshape(-1)
+            h = self.point_net(self._fourier(local).reshape(B * owners.shape[1], -1), group, B * J)
+            return self._codes(_group_max(h, group, B * J).view(B, J, -1))
         h = self.point_mlp(self._fourier(local) if self.tokens else local)
         counts = torch.zeros(B, J, device=h.device).scatter_add_(1, owners, torch.ones_like(owners, dtype=torch.float))
         has_points = counts > 0
@@ -123,9 +168,15 @@ class BoneFieldAE(nn.Module):
         j = cand[valid]
         local = torch.einsum("pij,pj->pi", rot[b, j], surface[b, n] - origin[b, j]) / scale[b, j][:, None]
         own = (j == owners[b, n]).to(local.dtype)
-        h = self.point_mlp(torch.cat([local, own[:, None]], dim=-1))
-        pooled = torch.full((B * J, h.shape[-1]), float("-inf"), device=h.device, dtype=h.dtype)
-        pooled = pooled.scatter_reduce(0, (b * J + j)[:, None].expand_as(h), h, reduce="amax", include_self=True).view(B, J, -1)
+        group = b * J + j
+        if self.encoder == "resnet":
+            h = self.point_net(torch.cat([self._fourier(local), own[:, None]], dim=-1), group, B * J)
+        else:
+            h = self.point_mlp(torch.cat([local, own[:, None]], dim=-1))
+        return self._codes(_group_max(h, group, B * J).view(B, J, -1))
+
+    def _codes(self, pooled: torch.Tensor) -> torch.Tensor:
+        """(B,J,C) codes from per-joint pooled features (-inf for joints without points, which get empty_code)."""
         has_points = torch.isfinite(pooled[..., 0])
         codes = self.to_code(torch.where(has_points[..., None], pooled, torch.zeros_like(pooled)))
         return torch.where(has_points[..., None], codes, self.empty_code.to(codes.dtype).expand_as(codes))
