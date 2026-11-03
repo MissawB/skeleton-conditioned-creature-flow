@@ -94,3 +94,29 @@ def test_oversample_draws_more_appendage_points_and_near_queries(tmp_path):
         item = ds[n]
         shares[oversample] = [raw["appendage"][tree.query(item[k].numpy())[1]].mean() for k in ("surface", "query")]
     assert shares[8.0][0] > 1.5 * shares[1.0][0] and shares[8.0][1] > 1.5 * shares[1.0][1]
+
+
+def test_select_queries_keeps_the_hardest_and_each_part():
+    from scripts.train_fields import select_queries
+    torch.manual_seed(0)
+    loss = torch.rand(3, 20)                            # 12 near candidates then 8 volume ones
+    pick = select_queries(loss, pool_near=12, n_near=6, num_query=10, hard_share=0.5)
+    assert pick.shape == (3, 10)
+    assert (pick[:, :6] < 12).all() and (pick[:, 6:] >= 12).all()
+    for row in range(3):
+        assert len(set(pick[row].tolist())) == 10
+        assert set(pick[row, :3].tolist()) == set(loss[row, :12].topk(3).indices.tolist())
+        assert set(pick[row, 6:8].tolist()) == set((loss[row, 12:].topk(2).indices + 12).tolist())
+
+
+def test_train_fields_runs_with_query_mining(tmp_path, monkeypatch):
+    cache, fields = _fields(tmp_path)
+    config = _config(tmp_path, cache, fields, epochs=2)
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    cfg["data"]["query_pool"] = 2.0
+    cfg["training"].update(balance=True, hard_share=0.5, mine_warmup=1)
+    config.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    assert FieldDataset(fields, cache, "train", num_surface=256, num_query=512, query_pool=2.0)[0]["query"].shape == (1024, 3)
+    monkeypatch.setattr(sys, "argv", ["train_fields.py", "--config", str(config), "--checkpoint-dir", str(tmp_path / "ckpt")])
+    main()
+    assert sorted(os.listdir(tmp_path / "ckpt")) == ["model_epoch_001.pt", "model_epoch_002.pt"]

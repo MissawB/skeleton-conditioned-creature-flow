@@ -2,7 +2,8 @@
 Training items of the per-joint field test: surface points (uniform and sharp edges) with the joint owning each one,
 and labelled queries, joined with the extended rig of the main cache. Field shards are memory-mapped, so DataLoader
 workers do not carry them. With oversample > 1, surface points and near queries whose nearest dense point lies on an
-appendage are drawn that much more often, as the appendage points of the body model's training clouds.
+appendage are drawn that much more often, as the appendage points of the body model's training clouds. With
+query_pool > 1, items carry that many times more candidate queries (near ones first) for the training to mine.
 """
 from pathlib import Path
 from typing import Optional
@@ -15,10 +16,11 @@ from data.axl.dataset import AXLDataset, _npz_memmap, collate_skeletons
 
 class FieldDataset(Dataset):
     def __init__(self, fields_dir: str, cache_dir: str, split: str, num_surface: int = 4096, edge_share: float = 0.25,
-                 num_query: int = 8192, near_share: float = 0.8, uuids: Optional[set] = None, oversample: float = 1.0):
+                 num_query: int = 8192, near_share: float = 0.8, uuids: Optional[set] = None, oversample: float = 1.0,
+                 query_pool: float = 1.0):
         super().__init__()
         self.num_surface, self.edge_share, self.num_query, self.near_share = num_surface, edge_share, num_query, near_share
-        self.oversample = oversample
+        self.oversample, self.query_pool = oversample, query_pool
         self.axl = AXLDataset(cache_dir, split, augment=False, appendages=True)
         position = {u: i for i, u in enumerate(self.axl.uuids.tolist())}
         self.shards, self.items = [], []          # items: (shard, row in shard, index in the main cache)
@@ -73,9 +75,10 @@ class FieldDataset(Dataset):
                                  edge[self._draw(edge, n_edge, tree, appendage, rng)] if n_edge else np.zeros((0, 3), np.float32)])
         owners = self.axl.owners(i)[tree.query(points)[1]]
         query, occ = self._rows(s, k, "query").astype(np.float32), self._rows(s, k, "occ")
-        n_near = int(round(self.num_query * self.near_share))
+        num_query = int(round(self.num_query * self.query_pool))
+        n_near = int(round(num_query * self.near_share))
         pick = np.concatenate([self._draw(query[:NUM_NEAR], n_near, tree, appendage, rng),
-                               rng.integers(NUM_NEAR, len(query), size=self.num_query - n_near)])
+                               rng.integers(NUM_NEAR, len(query), size=num_query - n_near)])
         joints = torch.from_numpy(raw["joints"].astype(np.float32))
         return {"points": torch.from_numpy(points), "surface": torch.from_numpy(points), "owners": torch.from_numpy(owners),
                 "query": torch.from_numpy(query[pick]), "occ": torch.from_numpy(occ[pick].astype(bool)),

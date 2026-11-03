@@ -46,14 +46,48 @@ def balanced_weights(occ: torch.Tensor, n_near: int) -> torch.Tensor:
             w[:, part] = torch.where(o, o.numel() / (2 * n_in), o.numel() / (2 * n_out))
     return w
 
+def _pick(loss: torch.Tensor, m: int, hard_share: float) -> torch.Tensor:
+    """(B,m) indices into each row of loss: the round(m * hard_share) highest losses, then a uniform draw of the rest."""
+    h = int(round(m * hard_share))
+    order = loss.argsort(dim=1, descending=True)
+    rest = order[:, h:]
+    draw = torch.rand(rest.shape, device=loss.device).argsort(dim=1)[:, :m - h]
+    return torch.cat([order[:, :h], torch.gather(rest, 1, draw)], dim=1)
+
+def select_queries(loss: torch.Tensor, pool_near: int, n_near: int, num_query: int, hard_share: float) -> torch.Tensor:
+    """
+    (B,num_query) indices into candidate queries (the first pool_near of each row near, the rest volume): n_near near
+    queries then num_query - n_near volume ones, each part keeping its highest losses for hard_share of its draw.
+    Curriculum DeepSDF's error-driven sampling, online: what the model misclassifies, whatever kind of part it lies on.
+    """
+    near = _pick(loss[:, :pool_near], n_near, hard_share)
+    volume = _pick(loss[:, pool_near:], num_query - n_near, hard_share) + pool_near
+    return torch.cat([near, volume], dim=1)
+
 AMP = {"bf16": torch.bfloat16, "fp16": torch.float16}
 
-def _step(model, batch, device, n_near=None, precision="bf16"):
-    """BCE and accuracy of a batch; with n_near the BCE is weighted by balanced_weights."""
+def _step(model, batch, device, n_near=None, precision="bf16", mining=None):
+    """
+    BCE and accuracy of a batch; with n_near the BCE is weighted by balanced_weights. mining = (pool_near, n_near,
+    num_query, hard_share) scores the batch's candidate queries without gradients and trains on select_queries.
+    """
     args = [batch[k].to(device) for k in ARGS]
-    with torch.autocast("cuda", dtype=AMP.get(precision, torch.bfloat16), enabled=device == "cuda" and precision in AMP):
-        logits = model(*args)
     occ = batch["occ"].to(device)
+    with torch.autocast("cuda", dtype=AMP.get(precision, torch.bfloat16), enabled=device == "cuda" and precision in AMP):
+        if mining is None:
+            logits = model(*args)
+        else:
+            codes = model.encode(*args[:5])
+            query = args[5]
+            if mining[3] > 0:
+                with torch.no_grad():
+                    scores = torch.cat([model.decode(codes, *args[2:5], q) for q in query.split(mining[2], dim=1)], dim=1)
+                loss = F.binary_cross_entropy_with_logits(scores.float(), occ.float(), reduction="none")
+            else:
+                loss = torch.zeros(occ.shape, device=occ.device)
+            pick = select_queries(loss, *mining)
+            occ = torch.gather(occ, 1, pick)
+            logits = model.decode(codes, *args[2:5], torch.gather(query, 1, pick[..., None].expand(-1, -1, 3)))
     weight = balanced_weights(occ, n_near) if n_near is not None else None
     loss = F.binary_cross_entropy_with_logits(logits.float(), occ.float(), weight=weight)
     return loss, ((logits.float() > 0) == occ).float().mean()
@@ -78,14 +112,17 @@ def main():
     os.makedirs(ckpt_dir, exist_ok=True)
     sizes = dict(num_surface=d["num_surface"], num_query=d["num_query"], edge_share=d.get("edge_share", 0.25),
                  near_share=d.get("near_share", 0.8))
-    train = FieldDataset(d["fields_dir"], d["cache_dir"], "train", oversample=d.get("oversample", 1.0), **sizes)
+    pool = d.get("query_pool", 1.0)
+    train = FieldDataset(d["fields_dir"], d["cache_dir"], "train", oversample=d.get("oversample", 1.0), query_pool=pool, **sizes)
     val_uuids = validation_uuids(d["cache_dir"])
     val = FieldDataset(d["fields_dir"], d["cache_dir"], "test", uuids=val_uuids, **sizes) if val_uuids else None
     weights = sampling_weights(train.groups, d.get("animal_ratio", 0.7))
     loader = DataLoader(train, batch_size=t["batch_size"], sampler=WeightedRandomSampler(weights, len(train)),
                         collate_fn=collate_fields, num_workers=d.get("num_workers", 4), persistent_workers=d.get("num_workers", 4) > 0)
     model = build_model(cfg).to(device)
-    n_near = int(round(sizes["num_query"] * sizes["near_share"])) if t.get("balance") else None
+    near = int(round(sizes["num_query"] * sizes["near_share"]))
+    n_near = near if t.get("balance") else None
+    pool_near = int(round(int(round(sizes["num_query"] * pool)) * sizes["near_share"]))
     opt = torch.optim.AdamW(model.parameters(), lr=t["learning_rate"], weight_decay=t["weight_decay"])
     scaler = torch.amp.GradScaler("cuda") if args.mixed_precision == "fp16" and device == "cuda" else None
     start = 1
@@ -107,8 +144,10 @@ def main():
             group["lr"] = lr
         model.train()
         tick, losses, seen = time.time(), [], 0
+        hard = t.get("hard_share", 0.0) * min(1.0, (epoch - 1) / max(t.get("mine_warmup", 0), 1))
+        mining = (pool_near, near, sizes["num_query"], hard) if pool > 1 else None
         for batch in loader:
-            loss, _ = _step(model, batch, device, n_near, args.mixed_precision)
+            loss, _ = _step(model, batch, device, n_near, args.mixed_precision, mining)
             opt.zero_grad(set_to_none=True)
             if scaler is not None:
                 scaler.scale(loss).backward()
