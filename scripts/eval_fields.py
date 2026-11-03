@@ -203,8 +203,10 @@ def main():
                     a = [batch[k].to(_device) for k in ("surface", "owners", "joints", "parents", "joint_mask")]
                     codes = model.encode(*a)
                     fn = lambda q: model.decode(codes, a[2], a[3], a[4], q.to(_device)[None])[0]
+                    # 65536 queries keep the decoder under ~1 GB of GPU memory: past the card, Windows spills it into
+                    # shared system memory and the run dies of a MemoryError (creatures with many joints, trial 8)
                     gen = field_surface(fn, batch["joints"][0][batch["joint_mask"][0]], batch["parents"][0][batch["joint_mask"][0]],
-                                        args.resolution, rng=rng, chunk=262144 // max(model.tokens, 1))
+                                        args.resolution, rng=rng, chunk=65536 // max(model.tokens, 1))
                     if u.startswith(ROBOT):
                         field_corners["modèle"] = field_corner_distances(fn, real).round(3).tolist()
             else:
