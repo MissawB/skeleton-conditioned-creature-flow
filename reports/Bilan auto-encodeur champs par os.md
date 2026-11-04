@@ -160,13 +160,37 @@ Changer de supervision n'est donc pas le levier prioritaire. Une SDF tronquée p
 | Ordre | Piste | Ce qu'elle vise | Coût | Réussite si |
 |---|---|---|---|---|
 | 1 | **Essai 13 : 16 ancres (voire 24) + 8 192 à 16 384 points en entrée, entraînés** | budget de latents et densité (sondes 1 et 2) | Faible en code. Mémoire à mesurer : l'encodeur grossit avec le nombre de points, d'où un micro-batch de 4 probable. Environ 3 à 4 h sur Kaggle | dépasse la sonde à 16 ancres (lost_far < 0.28), lost_far brut vers 0.26 |
-| 2 | **Codes affinés pour les cibles du générateur** : encodeur puis 50 pas d'optimisation, avec une pénalité qui garde les codes près de ceux de l'encodeur | écart d'amortissement (sonde 3) | Faible pour la mesure (évaluation complète avec codes affinés). Moyen pour l'appliquer aux 40 000 créatures d'entraînement : 50 pas chacune, quelques heures de GPU | les scores de surface suivent la précision des requêtes, et le générateur apprend ces codes aussi bien que ceux de l'encodeur |
+| 2 | **Codes affinés pour les cibles du générateur** : encodeur puis 50 pas d'optimisation, avec une pénalité qui garde les codes près de ceux de l'encodeur | écart d'amortissement (sonde 3) | Faible pour la mesure (évaluation complète avec codes affinés). Moyen pour l'appliquer aux créatures d'entraînement : 2 003 dans le cache de champs actuel, 50 pas chacune, temps à mesurer | les scores de surface suivent la précision des requêtes, et le générateur apprend ces codes aussi bien que ceux de l'encodeur |
 | 3 | **Contexte entre os dans l'encodeur** : 2 couches d'attention sur les codes de la créature après le pooling | même écart, mais réduit à la source, à l'inférence aussi | Moyen (architecture, 3 à 4 h sur Kaggle) | réduit l'écart de la sonde 3 de moitié |
 | 4 | Les deux biais : une SDF tronquée (τ ≈ 0.008), ou la pondération des classes revue | gonflement près des os, rabotage loin | Moyen | si les biais restent après 1 à 3 |
 
 Je recommande de **lancer d'abord l'essai 13** : il prolonge directement la sonde la plus rentable et ne change presque pas de code. **La mesure de la piste 2 peut se faire en parallèle, en local** : c'est une évaluation, pas un entraînement. Elle décidera de la façon dont le générateur sera entraîné.
 
 **Il n'est pas raisonnable de continuer indéfiniment avant le générateur.** Après les pistes 1 et 2, la représentation sera fixée : code d'os, N ancres et éventuellement des codes affinés. Le générateur devra produire ces ancres, positions comprises. C'est le vrai risque restant, et ces mesures ne le testent pas.
+
+## 7. Résultats des pistes 1 et 2 (ajout du 4 novembre)
+
+| Modèle | out>0.02 | out>0.05 | lost | lost_far | lost_far atteignable |
+|---|---|---|---|---|---|
+| Essai 12 | 0.217 | 0.005 | 0.148 | 0.301 | 0.246 |
+| **Essai 13** (16 ancres, 8 192 points, entraîné) | **0.176** | 0.007 | **0.125** | **0.259** | **0.204** |
+| **Essai 13, codes affinés** (50 pas, pénalité 1.0) | **0.097** | **0.0007** | **0.106** | **0.214** | **0.124** |
+| plafond | 0.070 | 0 | 0.064 | 0.119 | — |
+| objectif | < 0.25 | | < 0.18 | ≤ 0.26 | |
+
+**Piste 1 : l'essai 13 atteint les trois objectifs avec l'encodeur seul**, lost_far de justesse (0.259 pour 0.2606). Il dépasse la sonde à 16 ancres (0.280), comme prévu.
+
+**Piste 2 : le gain mesuré sur les requêtes se retrouve dans les scores de surface.**
+- **Choix de la pénalité.** Sur 15 créatures et des requêtes disjointes, le poids 1.0 donne la meilleure BCE de test (0.158, contre 0.251 pour l'encodeur et 0.169 sans pénalité), la même précision (91.5 %) et une dérive de 0.17 écart-type, contre 0.42 sans pénalité.
+- **Par créature.** 32 créatures progressent de plus de 0.01 sur lost et 9 reculent. Les grands volumes gagnent le plus (6c305cf7 0.45 → 0.22, 75dc8adc 0.31 → 0.13, 8afe1744 0.55 → 0.36), et le poisson 60d8d0b6 passe de 0.11 à 0.02.
+- **Reculs.** Les créatures aux surfaces enfouies reculent encore (b7540e85 0.63 → 0.67, 6da289b9 0.56 → 0.64). Deux créatures propres reculent aussi, ce qui reste à expliquer : d4b2996f (0.04 → 0.16) et 8ee96c8c (0.00 → 0.06).
+
+**Limites.**
+- Les codes affinés utilisent les étiquettes de la créature elle-même. Ces scores mesurent la qualité des *cibles* d'un générateur, pas ce qu'il produira.
+- L'auto-encodeur a été entraîné sur 2 003 créatures seulement. Rien ne dit encore qu'il se comporte aussi bien sur la diversité complète du jeu (40 218 créatures).
+- Le lost_far de l'essai 13 ne dépasse l'objectif que de 0.002, sur 60 créatures : cet écart seul ne prouve rien.
+
+**Mise à jour de la recommandation.** La représentation peut être figée : code d'os et 16 ancres, issus de l'essai 13, avec codes affinés comme cibles. La piste 3 (contexte entre os) n'est plus nécessaire pour tenir les objectifs. Le risque restant est le générateur, qui doit apprendre ces codes.
 
 ## Sources
 
