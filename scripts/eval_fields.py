@@ -122,16 +122,15 @@ def _read_meshes(cache_dir: str, uuids: set) -> dict:
                 meshes[row["uuid"]] = mesh_in_cache_frame(row, cached[row["uuid"]])
     return meshes
 
-def _plate(rows: list, path: str):
+def _plate(rows: list, path: str, names: tuple = ("réel", "appendage_v1", "modèle", "plafond")):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    names = ["réel", "appendage_v1", "modèle", "plafond"]
-    fig, axes = plt.subplots(len(rows), 8, figsize=(16, 2.2 * len(rows)), squeeze=False)
+    fig, axes = plt.subplots(len(rows), 2 * len(names), figsize=(4 * len(names), 2.2 * len(rows)), squeeze=False)
     for r, (title, clouds) in enumerate(rows):
         for v, (x, y, view) in enumerate([(0, 1, "face"), (2, 1, "profil")]):
             for c, name in enumerate(names):
-                ax = axes[r, v * 4 + c]
+                ax = axes[r, v * len(names) + c]
                 P = clouds.get(name)
                 if P is not None:
                     ax.scatter(P[:, x], P[:, y], s=0.15, c="k", linewidths=0)
