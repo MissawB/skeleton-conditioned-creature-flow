@@ -194,3 +194,31 @@ def test_anchored_model_overfits_two_parallel_sticks():
     logit = m(surface, owners, joints, parents, mask, probe)[0]
     assert logit[0] < 0 and logit[1] > 0 and logit[2] > 0
     assert m.anchor_log_width.grad is not None and m.to_anchor.weight.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize("anchors", [0, 4])
+def test_refined_codes_fit_their_queries_and_the_prior_holds_them(anchors):
+    from models.bone_fields import refine_codes
+    torch.manual_seed(0)
+    g = torch.Generator().manual_seed(0)
+    m = BoneFieldAE(code_dim=16, hidden=32, encoder="resnet", neighbours=True, anchors=anchors, anchor_dim=8)
+    opt = torch.optim.Adam(m.parameters(), lr=1e-3)
+    for _ in range(150):                            # a decoder that reads its codes
+        surface, owners, joints, parents, mask, q, occ = _sticks(g=g)
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(m(surface, owners, joints, parents, mask, q), occ.float())
+        opt.zero_grad(); loss.backward(); opt.step()
+    m.eval().zero_grad(set_to_none=True)
+    surface, owners, joints, parents, mask, q, occ = _sticks(g=g)
+    with torch.no_grad():
+        codes = m.encode(surface, owners, joints, parents, mask)
+        noisy = lambda c: c + 0.5 * c.abs().mean() * torch.randn(c.shape, generator=g)
+        codes = noisy(codes) if not anchors else (noisy(codes[0]), (codes[1][0], noisy(codes[1][1])))   # an encoder off target
+    bce = lambda c: torch.nn.functional.binary_cross_entropy_with_logits(m.decode(c, joints, parents, mask, q), occ.float()).item()
+    refined = refine_codes(m, codes, joints, parents, mask, q, occ, steps=50, lr=0.1)
+    assert bce(refined) < 0.9 * bce(codes)
+    held = refine_codes(m, codes, joints, parents, mask, q, occ, steps=50, lr=0.1, prior=1e6)
+    first = lambda c: c[0] if isinstance(c, tuple) else c
+    assert (first(held) - first(codes)).abs().max() < (first(refined) - first(codes)).abs().max() / 10
+    assert all(p.grad is None for p in m.parameters())
+    if anchors:
+        assert torch.equal(refined[1][0], codes[1][0])      # anchor positions stay

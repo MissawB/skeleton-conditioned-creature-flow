@@ -289,3 +289,28 @@ class BoneFieldAE(nn.Module):
 
     def forward(self, surface, owners, joints, parents, joint_mask, query) -> torch.Tensor:
         return self.decode(self.encode(surface, owners, joints, parents, joint_mask), joints, parents, joint_mask, query)
+
+
+def refine_codes(model: BoneFieldAE, codes, joints, parents, joint_mask, query, occ, steps: int = 50, lr: float = 1e-2,
+                 prior: float = 0.0):
+    """
+    The encoder's codes (and anchor latents; anchor positions stay) optimised by Adam on labelled queries (B,Q,3) /
+    occ (B,Q) with the model frozen, prior * the mean squared step from the encoder's codes pulling them back
+    (DeepSDF's auto-decoding started from the encoder, as in Mending). The encoder alone leaves a large amortization
+    gap on held-out queries (trial 12: near-query accuracy 83% -> 91.5% after 200 steps).
+    """
+    start = [codes] if not isinstance(codes, tuple) else [codes[0], codes[1][1]]
+    free = [c.detach().clone().requires_grad_(True) for c in start]
+    pack = lambda f: f[0] if len(f) == 1 else (f[0], (codes[1][0], f[1]))
+    opt = torch.optim.Adam(free, lr=lr)
+    target = occ.float()
+    with torch.enable_grad():
+        for _ in range(steps):
+            loss = F.binary_cross_entropy_with_logits(model.decode(pack(free), joints, parents, joint_mask, query).float(), target)
+            if prior:
+                loss = loss + prior * sum(((f - s.detach()) ** 2).mean() for f, s in zip(free, start))
+            grads = torch.autograd.grad(loss, free)
+            for f, g in zip(free, grads):
+                f.grad = g
+            opt.step()
+    return pack([f.detach() for f in free])

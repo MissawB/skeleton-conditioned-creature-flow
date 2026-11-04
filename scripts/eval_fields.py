@@ -152,6 +152,8 @@ def main():
     parser.add_argument("--out", default=None)
     parser.add_argument("--plate", default=None)
     parser.add_argument("--only", nargs="+", default=None, help="keep only the creatures whose uuid starts with these prefixes")
+    parser.add_argument("--refine", type=int, default=0, help="optimise the encoder's codes this many steps on the creature's stored queries")
+    parser.add_argument("--refine-prior", type=float, default=0.0, help="weight pulling refined codes back to the encoder's")
     args = parser.parse_args()
     with open(args.config, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
@@ -169,6 +171,7 @@ def main():
     if not args.ceiling_only:
         from data.axl.fields_dataset import FieldDataset, collate_fields
         from scripts.train_fields import build_model
+        from models.bone_fields import refine_codes
         model = build_model(cfg).to(_device).eval()
         model.load_state_dict(torch.load(args.checkpoint, map_location="cpu", weights_only=False)["model"])
         items = FieldDataset(d["fields_dir"], d["cache_dir"], "test", uuids=set(uuids), num_surface=d["num_surface"])
@@ -202,6 +205,11 @@ def main():
                 with torch.no_grad():
                     a = [batch[k].to(_device) for k in ("surface", "owners", "joints", "parents", "joint_mask")]
                     codes = model.encode(*a)
+                    if args.refine:
+                        s, k, _ = items.items[position[u]]
+                        query = torch.from_numpy(items._rows(s, k, "query").astype(np.float32))[None].to(_device)
+                        occ = torch.from_numpy(items._rows(s, k, "occ").astype(bool))[None].to(_device)
+                        codes = refine_codes(model, codes, a[2], a[3], a[4], query, occ, args.refine, prior=args.refine_prior)
                     fn = lambda q: model.decode(codes, a[2], a[3], a[4], q.to(_device)[None])[0]
                     # 65536 queries keep the decoder under ~1 GB of GPU memory: past the card, Windows spills it into
                     # shared system memory and the run dies of a MemoryError (creatures with many joints, trial 8)
