@@ -81,7 +81,7 @@ Ces choix ne viennent pas de l'utilisateur, qui les a vus résumés sans les val
 
 | Étape | Quoi | Coût attendu | On continue si |
 |---|---|---|---|
-| 0 | **Mélange direct, sans générateur** : pour un os commun à plusieurs parents, champ = moyenne pondérée des logits de chaque parent dans le repère de l'os (comme CharacterMixer) ; un os propre à un parent garde son code. La fusion crée des articulations virtuelles (`Union.origin` = −1 pour ce parent) : on y lit le code de l'os du parent sur lequel elles tombent, retrouvé grâce à `Union.pos`. Prototype jetable, il sert de référence | 1 à 2 jours, pas d'entraînement | Toujours : c'est une référence. Si la planche est déjà convaincante, on en reparle avant d'entraîner |
+| 0 | **Mélange direct, sans générateur** : champ = moyenne pondérée des logits des parents actifs sur l'os le plus proche (comme CharacterMixer). Chaque parent est lu dans son propre squelette, la requête y étant déplacée le long de l'os grâce à `Union.pos` : les articulations virtuelles de la fusion n'ont donc pas besoin de code. Prototype, il sert de référence | 1 à 2 jours, pas d'entraînement | Toujours : c'est une référence. Si la planche est déjà convaincante, on en reparle avant d'entraîner |
 | 1 | **Calcul des cibles**, puis **surapprentissage de 100 créatures** (dont des animaux) | Environ 8 h de GPU pour les cibles, quelques heures pour le surapprentissage | Échantillons décodés : lost à moins de 1,5 fois celui des cibles sur ces 100 créatures, reconnaissance à ≥ 95 %. **Sinon on s'arrête** et on revoit les cibles |
 | 2 | **Entraînement sur les 2 003 créatures**, sur le T4 de Kaggle | Une session de 690 min au plus | Voir §7 |
 | 3 | **Planche de chimères** et score de part perçue | Moins d'un jour | Voir §7 |
