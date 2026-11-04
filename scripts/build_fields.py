@@ -16,9 +16,10 @@ def main():
     parser.add_argument("--out", default="data/cache/axl_fields")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--shell", action="store_true", help="tight near queries just beyond the thickened shell")
+    parser.add_argument("--train-animals", type=int, default=0, help="add animals from later shards up to this many in the train set")
     args = parser.parse_args()
     began = time.time()
-    selection = select_field_creatures(args.cache_dir)
+    selection = select_field_creatures(args.cache_dir, args.train_animals)
     for split in ("test", "train"):
         build_fields(split, args.cache_dir, args.out, selection[split], workers=args.workers, log=lambda m: print(m, flush=True),
                      shell=args.shell)

@@ -116,15 +116,47 @@ def build_fields(split: str, cache_dir, out_dir, uuids: set, open_fn: Callable =
         for i, future in futures.items():
             log(f"{split} rg{i:04d}: kept {{}} rejected {{}}".format(*future.result()))
 
-def select_field_creatures(cache_dir) -> dict:
-    """train: every creature of the first main shards, in order, until TRAIN_CREATURES; test: the 60 evaluation and the
-    60 validation creatures of scripts/measure_haze.py."""
-    train = set()
-    for i in _shards(cache_dir, "train"):
+def spread_animals(shards: list, have: int, target: int) -> list:
+    """
+    uuids of the animals to add to reach target, from shards spread evenly over the list given ([animal uuids of one
+    shard, ...], in order): the catalogue is not shuffled, so its first shards alone would not show the variety of animals.
+    """
+    needed = target - have
+    total = sum(len(s) for s in shards)
+    if needed <= 0 or not total:
+        return []
+    step = max(1, total // needed)
+    picked = []
+    for start in range(step):                 # further passes only if the first one fell short
+        for shard in shards[start::step]:
+            picked += shard
+            if len(picked) >= needed:
+                return picked[:needed]
+    return picked
+
+def select_field_creatures(cache_dir, train_animals: int = 0) -> dict:
+    """
+    train: every creature of the first main shards, in order, until TRAIN_CREATURES, then animals from later shards up to
+    train_animals in all (the first shards are 16% animals, training draws 70%); test: the 60 evaluation and the 60
+    validation creatures of scripts/measure_haze.py.
+    """
+    train, shards = set(), _shards(cache_dir, "train")
+    used = 0
+    for i in shards:
         with np.load(Path(cache_dir) / "train" / f"rg{i:04d}.npz") as shard:
             train |= set(shard["uuids"].tolist())
+        used += 1
         if len(train) >= TRAIN_CREATURES:
             break
+    if train_animals:
+        from data.axl.dataset import AXLDataset
+        ds = AXLDataset(str(cache_dir), "train", augment=False)
+        group = dict(zip(ds.uuids.tolist(), np.asarray(ds.groups).tolist()))
+        later = []
+        for i in shards[used:]:
+            with np.load(Path(cache_dir) / "train" / f"rg{i:04d}.npz") as shard:
+                later.append([u for u in shard["uuids"].tolist() if group.get(u) == "animal"])
+        train |= set(spread_animals(later, sum(group.get(u) == "animal" for u in train), train_animals))
     test = set()
     if _shards(cache_dir, "test"):
         from data.axl.dataset import AXLDataset

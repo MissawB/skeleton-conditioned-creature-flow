@@ -70,3 +70,14 @@ def test_selection_takes_whole_shards_and_the_test_creatures(tmp_path):
     sel = select_field_creatures(cache)
     assert sel["train"] == set(AXLDataset(cache, "train").uuids)    # the toy cache has fewer than 2000 creatures
     assert sel["test"] == set()                                     # no test split in the toy cache
+
+
+def test_spread_animals_reaches_the_target_across_the_shards():
+    from data.axl.build_fields import spread_animals
+    shards = [[f"s{i}a{k}" for k in range(5)] for i in range(40)]              # 200 animals
+    picked = spread_animals(shards, have=10, target=30)
+    assert len(picked) == 20 and len(set(picked)) == 20
+    used = sorted({int(u[1:u.index("a")]) for u in picked})
+    assert used[-1] - used[0] >= 30                                            # not only the first shards
+    assert spread_animals(shards, have=30, target=30) == [] and spread_animals([[], []], 0, 5) == []
+    assert len(spread_animals(shards, have=0, target=500)) == 200              # all there is
