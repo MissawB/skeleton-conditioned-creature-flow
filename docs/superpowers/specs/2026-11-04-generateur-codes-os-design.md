@@ -19,7 +19,7 @@ Le but du projet reste une machine à créatures : n'importe quelle espèce, et 
 
 **Hors-buts**
 - **La vitesse et le navigateur.** Décidé par l'utilisateur pour ce test : on ne juge que la reconnaissance. L'évaluation actuelle prend de l'ordre de 25 s par créature, très loin de l'objectif final de 1 à 2 s.
-- Les 40 218 créatures du jeu complet. Le test porte sur les 2 003 du cache de champs. Le passage à l'échelle est une décision ultérieure, à prendre seulement si ce test est concluant.
+- Les 40 218 créatures du jeu complet. Le test porte sur les 3 682 du cache de champs rééquilibré. Le passage à l'échelle est une décision ultérieure, à prendre seulement si ce test est concluant.
 - Prédire le squelette, ou modifier la fusion de squelettes.
 - Améliorer encore l'auto-encodeur, sauf si le préalable du §3 échoue.
 
@@ -45,22 +45,24 @@ Le §5 de `2026-10-30-champs-par-os-design.md` juge sur l'ensemble d'évaluation
 
 **Contrôles visuels, à faire juger par l'utilisateur sur `trial13_eval_refine.png`** (journal `.superpowers/sdd/2026-10-30-champs-par-os/`) : deux antennes séparées pour l'insecte, jambes séparées et tête à coins vifs pour le robot, pas de couture aux jonctions.
 
-**Si l'utilisateur rejette cette planche,** on s'arrête et on en reparle, comme le prévoit la spec précédente.
+**L'utilisateur a validé cette planche le 4 novembre,** en précisant que **le trou dans les ailes reste un problème.** C'est un défaut connu de la représentation : à surveiller sur les planches, et à reprendre si le test aboutit.
+
+**Essai 14 : à refaire sur le cache rééquilibré.** Le cache de l'essai 13 ne comptait que 321 animaux sur 2 003, car il prenait les premières créatures du catalogue sans regarder l'espèce. À la demande de l'utilisateur, il compte maintenant 2 000 animaux et 1 682 humanoïdes (`build_fields --train-animals 2000`). L'auto-encodeur est réentraîné avec les réglages de l'essai 13, puis réévalué sur l'ensemble réservé, encodeur seul et codes affinés. **Il devient la référence s'il tient les objectifs chiffrés avec ses codes affinés et si la planche reste au niveau de celle validée. Sinon, on en reparle.**
 
 ## 4. Représentation (figée pour ce test)
 
 Par os : un code de 128 dimensions, et 16 ancres portant chacune une position locale (3) et un latent (64).
 
-**Mesuré sur les 2 003 créatures d'entraînement :**
-- os par créature : médiane 53, p90 75, p99 98, maximum 121, soit 109 157 os au total ;
-- jetons (1 code + 16 ancres par os) : environ 900 par créature en médiane, jusqu'à 2 057 ;
-- 88 % des os ont 16 ancres remplies et 0,3 % n'en ont aucune ; les autres en ont moins, car les doublons de l'échantillonnage sont vidés ;
+**Mesuré sur les 3 682 créatures d'entraînement :**
+- os par créature : médiane 54, p99 101, maximum 128, soit 202 331 os au total ;
+- jetons (1 code + 16 ancres par os) : environ 900 par créature en médiane, jusqu'à 2 176 ;
+- sur un échantillon de 12 créatures de l'ancien cache, 88 % des os ont 16 ancres remplies et 0,3 % n'en ont aucune ; les autres en ont moins, car les doublons de l'échantillonnage sont vidés ;
 - les positions locales montent à ±10 environ, car elles sont divisées par la longueur de l'os : une normalisation est nécessaire ;
-- le mélange : 321 animaux pour 1 682 humanoïdes. L'entraînement tire 70 % d'animaux, donc ces 321 animaux seront très revus. C'est un risque de surapprentissage à surveiller.
+- le mélange : 2 000 animaux pour 1 682 humanoïdes, tirés à 70 % d'animaux, soit environ 1,3 passage par époque pour un animal.
 
-**Cibles : les codes affinés de l'essai 13** (`refine_codes`, 50 pas, pénalité 1.0), fixés une fois pour toutes. Ce sont 0,26 Go à 16 bits, et environ 4,5 h de GPU en une passe (8,1 s par créature, mesuré sur 12).
+**Cibles : les codes affinés de l'essai 14** (`refine_codes`, 50 pas, pénalité 1.0), fixés une fois pour toutes. Ce sont 0,48 Go à 16 bits, et environ 8 h de GPU en une passe, au rythme de 8,1 s par créature mesuré sur la carte locale (à remesurer sur Kaggle ; grouper les créatures peut l'accélérer).
 
-Ces cibles donnent 0.097 / 0.0007 / 0.106 / 0.214 en validation (out>0.02, out>0.05, lost, lost_far), contre 0.176 / 0.007 / 0.125 / 0.259 pour l'encodeur seul. Ces scores sont le plafond de ce que le générateur peut atteindre.
+Sur l'essai 13, ces cibles donnent 0.097 / 0.0007 / 0.106 / 0.214 en validation (out>0.02, out>0.05, lost, lost_far), contre 0.176 / 0.007 / 0.125 / 0.259 pour l'encodeur seul. Les scores de l'essai 14 fixeront le plafond de ce que le générateur peut atteindre.
 
 ## 5. Générateur (choix du concepteur)
 
@@ -80,7 +82,7 @@ Ces choix ne viennent pas de l'utilisateur, qui les a vus résumés sans les val
 | Étape | Quoi | Coût attendu | On continue si |
 |---|---|---|---|
 | 0 | **Mélange direct, sans générateur** : pour un os commun à plusieurs parents, champ = moyenne pondérée des logits de chaque parent dans le repère de l'os (comme CharacterMixer) ; un os propre à un parent garde son code. La fusion crée des articulations virtuelles (`Union.origin` = −1 pour ce parent) : on y lit le code de l'os du parent sur lequel elles tombent, retrouvé grâce à `Union.pos`. Prototype jetable, il sert de référence | 1 à 2 jours, pas d'entraînement | Toujours : c'est une référence. Si la planche est déjà convaincante, on en reparle avant d'entraîner |
-| 1 | **Calcul des cibles**, puis **surapprentissage de 100 créatures** (dont les animaux) | 4,5 h de GPU pour les cibles, quelques heures pour le surapprentissage | Échantillons décodés : lost à moins de 1,5 fois celui des cibles sur ces 100 créatures, reconnaissance à ≥ 95 %. **Sinon on s'arrête** et on revoit les cibles |
+| 1 | **Calcul des cibles**, puis **surapprentissage de 100 créatures** (dont des animaux) | Environ 8 h de GPU pour les cibles, quelques heures pour le surapprentissage | Échantillons décodés : lost à moins de 1,5 fois celui des cibles sur ces 100 créatures, reconnaissance à ≥ 95 %. **Sinon on s'arrête** et on revoit les cibles |
 | 2 | **Entraînement sur les 2 003 créatures**, sur le T4 de Kaggle | Une session de 690 min au plus | Voir §7 |
 | 3 | **Planche de chimères** et score de part perçue | Moins d'un jour | Voir §7 |
 
@@ -107,9 +109,11 @@ Mesurés sur les 60 créatures de validation, puis, une fois les réglages arrê
 
 ## 8. Contraintes
 
-- Python du `.venv` uniquement, une seule tâche GPU à la fois (une autre session peut aussi utiliser la machine).
-- Calcul gratuit uniquement : carte locale de 8 Go, et T4 de Kaggle avec micro-batchs (`training.micro_batch`) si la mémoire l'exige.
-- Tout nouvel envoi de données vers Kaggle (dont les cibles, 0,26 Go) est confirmé par l'utilisateur avant l'envoi, avec sa taille.
+- Python du `.venv` uniquement.
+- **Tout le travail GPU se fait sur Kaggle** (décision de l'utilisateur, 4 novembre) : entraînements, affinage, évaluations, planches, mesures de mémoire. La carte locale n'est plus utilisée. Les tests, les constructions de cache et le rescorage de nuages sauvegardés restent en local, sur CPU.
+- Le T4 de Kaggle offre 15 Go, avec micro-batchs (`training.micro_batch`) si la mémoire l'exige, et 690 min au plus par session.
+- **Quota de 30 h par semaine :** le déroulé doit être réparti sur plusieurs semaines si besoin.
+- Tout nouvel envoi de données vers Kaggle (dont les cibles, 0,48 Go) est confirmé par l'utilisateur avant l'envoi, avec sa taille.
 - Messages à l'utilisateur en français, code et commentaires en anglais, dans le style du dépôt.
 
 ## 9. Laissé au constructeur
