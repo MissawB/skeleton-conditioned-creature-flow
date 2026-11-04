@@ -1,0 +1,102 @@
+"""Trains the bone code generator on the code targets; --resume continues from the last checkpoint. Runs on Kaggle."""
+import argparse
+import glob
+import math
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
+import torch
+import yaml
+from torch.utils.data import DataLoader, WeightedRandomSampler
+from data.axl.code_dataset import CodeDataset, collate_codes, overfit_uuids
+from data.axl.dataset import sampling_weights
+from models.bone_code_flow import BoneCodeDenoiser, BoneCodeFlow, normalize_stats
+from models.shape_encoder import ShapeEncoder
+from scripts.train_fields import AMP, micro_batches
+
+KEYS = ("codes", "positions", "latents", "joints", "parents", "presence", "joint_mask", "points")
+
+def build_flow(cfg: dict) -> BoneCodeFlow:
+    m = cfg["model"]
+    return BoneCodeFlow(BoneCodeDenoiser(**m["denoiser"]), ShapeEncoder(z_dim=m["denoiser"]["z_dim"], **m.get("shape_encoder", {})),
+                        z_dropout=m.get("z_dropout", 0.1))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--max-minutes", type=float, default=None)
+    parser.add_argument("--checkpoint-dir", default=None)
+    parser.add_argument("--mixed-precision", default="bf16", choices=["bf16", "fp16", "no"])
+    args = parser.parse_args()
+    with open(args.config, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    d, t = cfg["data"], cfg["training"]
+    device = t.get("device", "cuda") if torch.cuda.is_available() else "cpu"
+    ckpt_dir = args.checkpoint_dir or t["checkpoint_dir"]
+    os.makedirs(ckpt_dir, exist_ok=True)
+    train = CodeDataset(d["cache_dir"], d["targets_dir"], "train", num_cloud=d.get("num_cloud", 2048))
+    if d.get("overfit"):
+        train = CodeDataset(d["cache_dir"], d["targets_dir"], "train", uuids=overfit_uuids(train, d["overfit"]), num_cloud=d.get("num_cloud", 2048))
+    flow = build_flow(cfg)
+    flow.set_stats(normalize_stats({u: train.targets[u] for u, _ in train.items}))
+    flow = flow.to(device)
+    weights = sampling_weights(train.groups, d.get("animal_ratio", 0.7))
+    workers = d.get("num_workers", 2)
+    loader = DataLoader(train, batch_size=t["batch_size"], sampler=WeightedRandomSampler(weights, len(train)), collate_fn=collate_codes,
+                        num_workers=workers, persistent_workers=workers > 0)
+    opt = torch.optim.AdamW(flow.parameters(), lr=t["learning_rate"], weight_decay=t.get("weight_decay", 0.0))
+    scaler = torch.amp.GradScaler("cuda") if args.mixed_precision == "fp16" and device == "cuda" else None
+    start = 1
+    if args.resume:
+        found = sorted(glob.glob(os.path.join(ckpt_dir, "model_epoch_*.pt")))
+        if found:
+            state = torch.load(found[-1], map_location="cpu", weights_only=False)
+            flow.load_state_dict(state["model"]); opt.load_state_dict(state["optimizer"])
+            if scaler is not None and "scaler" in state:
+                scaler.load_state_dict(state["scaler"])
+            start = state["epoch"] + 1
+    epochs, every = t["num_epochs"], t.get("save_every", 5)
+    print(f"{len(train)} train creatures ({int((train.groups == 'animal').sum())} animals), "
+          f"{sum(p.numel() for p in flow.parameters()) / 1e6:.2f} M parameters, {device}", flush=True)
+    began, last = time.time(), 0.0
+    for epoch in range(start, epochs + 1):
+        lr = t["learning_rate"] * 0.5 * (1 + math.cos(math.pi * (epoch - 1) / max(epochs, 1)))
+        for group in opt.param_groups:
+            group["lr"] = lr
+        flow.train()
+        tick, losses, seen = time.time(), [], 0
+        for batch in loader:
+            opt.zero_grad(set_to_none=True)
+            loss, n = 0.0, len(batch["uuid"])
+            for part in micro_batches(batch, t.get("micro_batch", 0)):
+                moved = {k: part[k].to(device) for k in KEYS}
+                with torch.autocast("cuda", dtype=AMP.get(args.mixed_precision, torch.bfloat16), enabled=device == "cuda" and args.mixed_precision in AMP):
+                    part_loss = flow.loss(moved) * (len(part["uuid"]) / n)
+                (scaler.scale(part_loss) if scaler is not None else part_loss).backward()
+                loss += part_loss.detach()
+            if scaler is not None:
+                scaler.unscale_(opt)
+            torch.nn.utils.clip_grad_norm_(flow.parameters(), 1.0)
+            if scaler is not None:
+                scaler.step(opt)
+                scaler.update()
+            else:
+                opt.step()
+            losses.append(float(loss)); seen += n
+        last = time.time() - tick
+        print(f"Epoch {epoch:03d}/{epochs:03d} | loss {np.mean(losses):.4f} | lr {lr:.1e} | {seen / last:.1f} creatures/s", flush=True)
+        over = args.max_minutes is not None and time.time() - began + last > args.max_minutes * 60
+        if epoch % every == 0 or epoch == epochs or over:
+            torch.save({"model": flow.state_dict(), "optimizer": opt.state_dict(), "epoch": epoch, "config": cfg,
+                        **({"scaler": scaler.state_dict()} if scaler is not None else {})},
+                       os.path.join(ckpt_dir, f"model_epoch_{epoch:03d}.pt"))
+        if over:
+            print(f"Time budget reached after epoch {epoch}", flush=True)
+            break
+
+if __name__ == "__main__":
+    main()
