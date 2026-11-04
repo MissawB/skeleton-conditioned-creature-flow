@@ -120,3 +120,22 @@ def test_train_fields_runs_with_query_mining(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["train_fields.py", "--config", str(config), "--checkpoint-dir", str(tmp_path / "ckpt")])
     main()
     assert sorted(os.listdir(tmp_path / "ckpt")) == ["model_epoch_001.pt", "model_epoch_002.pt"]
+
+
+def test_micro_batches_cut_every_field():
+    from scripts.train_fields import micro_batches
+    batch = {"query": torch.zeros(5, 7, 3), "joint_mask": torch.ones(5, 4, dtype=torch.bool), "uuid": list("abcde")}
+    parts = micro_batches(batch, 2)
+    assert [len(p["uuid"]) for p in parts] == [2, 2, 1] and parts[2]["query"].shape == (1, 7, 3)
+    assert micro_batches(batch, 0) == [batch] and micro_batches(batch, 8) == [batch]
+
+
+def test_train_fields_runs_with_micro_batches(tmp_path, monkeypatch):
+    cache, fields = _fields(tmp_path)
+    config = _config(tmp_path, cache, fields, epochs=1)
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    cfg["training"].update(balance=True, micro_batch=1)
+    config.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["train_fields.py", "--config", str(config), "--checkpoint-dir", str(tmp_path / "ckpt")])
+    main()
+    assert os.listdir(tmp_path / "ckpt") == ["model_epoch_001.pt"]

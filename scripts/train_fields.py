@@ -66,6 +66,13 @@ def select_queries(loss: torch.Tensor, pool_near: int, n_near: int, num_query: i
 
 AMP = {"bf16": torch.bfloat16, "fp16": torch.float16}
 
+def micro_batches(batch: dict, size: int) -> list:
+    """The batch cut into consecutive pieces of at most size creatures (all of it when size is 0)."""
+    n = len(batch["uuid"])
+    if not size or size >= n:
+        return [batch]
+    return [{k: v[i:i + size] for k, v in batch.items()} for i in range(0, n, size)]
+
 def _step(model, batch, device, n_near=None, precision="bf16", mining=None):
     """
     BCE and accuracy of a batch; with n_near the BCE is weighted by balanced_weights. mining = (pool_near, n_near,
@@ -147,16 +154,18 @@ def main():
         hard = t.get("hard_share", 0.0) * min(1.0, (epoch - 1) / max(t.get("mine_warmup", 0), 1))
         mining = (pool_near, near, sizes["num_query"], hard) if pool > 1 else None
         for batch in loader:
-            loss, _ = _step(model, batch, device, n_near, args.mixed_precision, mining)
             opt.zero_grad(set_to_none=True)
+            loss, n = 0.0, len(batch["uuid"])
+            for part in micro_batches(batch, t.get("micro_batch", 0)):    # gradient accumulation: same step, less memory
+                part_loss = _step(model, part, device, n_near, args.mixed_precision, mining)[0] * (len(part["uuid"]) / n)
+                (scaler.scale(part_loss) if scaler is not None else part_loss).backward()
+                loss += part_loss.detach()
             if scaler is not None:
-                scaler.scale(loss).backward()
                 scaler.unscale_(opt)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 scaler.step(opt)            # skips the step when the fp16 gradients overflowed
                 scaler.update()
             else:
-                loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt.step()
             losses.append(loss.item()); seen += len(batch["uuid"])

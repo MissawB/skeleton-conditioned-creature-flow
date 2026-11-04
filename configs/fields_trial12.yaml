@@ -27,6 +27,7 @@ model:
 training:
   balance: true
   batch_size: 16
+  micro_batch: 8          # two accumulated halves: the anchors overflow the T4 at 16 in one pass
   learning_rate: 0.0005
   weight_decay: 0.00001
   num_epochs: 80
