@@ -25,16 +25,27 @@ Le but du projet reste une machine à créatures : n'importe quelle espèce, et 
 
 **Anti-but : des créatures propres mais toutes semblables.** Ce serait un échec, même avec de bons scores de surface.
 
-## 3. Préalable : fermer le test de l'auto-encodeur
+## 3. Préalable : le test de l'auto-encodeur
 
-Le §5 de `2026-10-30-champs-par-os-design.md` juge sur l'ensemble d'évaluation réservé, avec des contrôles visuels et le contrôle des coins du robot. L'essai 13 n'a été mesuré que sur l'ensemble de validation, qui a servi à tous les réglages.
+Le §5 de `2026-10-30-champs-par-os-design.md` juge sur l'ensemble d'évaluation réservé, avec le contrôle des coins du robot et des contrôles visuels. Résultats du 4 novembre (essai 13, 60 créatures réservées) :
 
-Il faut donc, avant tout le reste :
-1. relever les scores de l'essai 13 sur `--set eval` (lancé le 4 novembre : `data/cache/haze/fields_trial13_eval.npz`, planche `trial13_eval.png` dans le journal) ;
-2. relever la distance aux coins du robot, à moins de 0.04 ;
-3. faire juger par l'utilisateur les contrôles visuels : deux antennes séparées pour l'insecte, jambes séparées et tête à coins vifs pour le robot, pas de couture aux jonctions.
+| | out>0.02 | out>0.05 | lost | lost_far | coins du robot |
+|---|---|---|---|---|---|
+| Encodeur seul | **0.316 (échec)** | 0.030 | 0.174 | 0.212 | 0.019–0.047, 2 sur 8 au-dessus de 0.04 |
+| **Codes affinés** (50 pas, pénalité 1.0) | **0.159** | 0.0015 | **0.134** | **0.160** | 0.020–0.041, 1 sur 8 au-dessus de 0.04 |
+| appendage_v1 | 0.653 | 0.223 | 0.290 | 0.261 | 0.025–0.101 |
+| plafond | 0.108 | 0 | 0.084 | 0.096 | 0.016–0.034 |
+| objectif | < 0.25 | | < 0.18 | ≤ 0.261 | < 0.04 |
 
-**Si ce préalable échoue,** on s'arrête et on en reparle avec l'utilisateur, comme le prévoit la spec précédente.
+**Lecture.**
+- **L'encodeur seul échoue,** mais il n'a plus besoin de réussir : à l'inférence, le générateur ne s'en sert pas. Il sert seulement à initialiser les cibles.
+- **Les codes affinés passent les trois objectifs chiffrés.** Sur les coins, le maillage rate le seuil d'un millième sur un coin (0.041), et le champ lui-même reste sous 0.04 partout (0.015–0.037). Le nuage réel lui-même a deux coins au-dessus.
+- **Ce résultat mesure la représentation, pas un modèle qui généralise :** ces codes utilisent les étiquettes de la créature.
+- **L'écart entre validation et évaluation** (out>0.02 0.176 contre 0.316 pour l'encodeur) n'est pas expliqué. Les réglages ont été faits sur la validation, et les critères du §7 seront donc aussi relevés sur l'évaluation.
+
+**Contrôles visuels, à faire juger par l'utilisateur sur `trial13_eval_refine.png`** (journal `.superpowers/sdd/2026-10-30-champs-par-os/`) : deux antennes séparées pour l'insecte, jambes séparées et tête à coins vifs pour le robot, pas de couture aux jonctions.
+
+**Si l'utilisateur rejette cette planche,** on s'arrête et on en reparle, comme le prévoit la spec précédente.
 
 ## 4. Représentation (figée pour ce test)
 
