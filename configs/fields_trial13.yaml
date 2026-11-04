@@ -1,0 +1,35 @@
+# Trial 13: trial 12 with 16 anchors per joint and 8192 input surface points (the no-training probes on trial 12 gained most from more anchors, a little from denser input); micro-batches of 4 keep the peak under trial 12
+data:
+  cache_dir: "data/cache/axl"
+  fields_dir: "data/cache/axl_fields_shell"
+  num_surface: 8192
+  edge_share: 0.25
+  num_query: 8192
+  near_share: 0.8
+  animal_ratio: 0.7
+  num_workers: 2
+  thickness: 0.008        # sheet thickening used when the cache was built (data/axl/build_fields.py)
+  oversample: 4.0         # appendage points and near queries drawn 4x as often in training items, as in appendage_v1
+model:
+  code_dim: 128
+  hidden: 384
+  encoder: "resnet"
+  enc_layers: 5
+  enc_hidden: 256
+  anchors: 16             # latents per joint anchored on its surface points
+  anchor_dim: 64
+  anchor_read: 3          # nearest anchors read per neighbour joint, weighted by distance
+  dec_layers: 4
+  fourier: 6
+  k_nearest: 8
+  temperature: 0.05
+  neighbours: true
+training:
+  balance: true
+  batch_size: 16
+  micro_batch: 4          # four accumulated quarters: 4.6 GiB peak on the biggest rigs (trial 12 in halves: 6.7)
+  learning_rate: 0.0005
+  weight_decay: 0.00001
+  num_epochs: 80
+  checkpoint_dir: "checkpoints/fields_trial13"
+  device: "cuda"
