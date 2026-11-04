@@ -58,6 +58,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/fields_trial14.yaml")
     parser.add_argument("--checkpoint", default="checkpoints/fields_trial14/model_epoch_080.pt")
+    parser.add_argument("--couples-fields", default="data/cache/axl_fields_couples", help="field cache of the hand-picked parents")
     parser.add_argument("--resolution", type=int, default=256)
     parser.add_argument("--refine", type=int, default=50)
     parser.add_argument("--refine-prior", type=float, default=1.0)
@@ -78,9 +79,9 @@ def main():
     model.load_state_dict(torch.load(args.checkpoint, map_location="cpu", weights_only=False)["model"])
     for p in model.parameters():
         p.requires_grad_(False)
-    items = FieldDataset(d["fields_dir"], d["cache_dir"], "test", num_surface=d["num_surface"])
-    ds = items.axl
-    position = {items.uuid(n): n for n in range(len(items))}
+    sets = [FieldDataset(folder, d["cache_dir"], "test", num_surface=d["num_surface"]) for folder in (d["fields_dir"], args.couples_fields)]
+    ds = sets[0].axl
+    position = {items.uuid(n): (items, n) for items in sets for n in range(len(items))}
     index = {str(u): k for k, u in enumerate(ds.uuids)}
     groups = {u: str(ds.groups[index[u]]) for u in position}
     couples, trios = pick_recipes(sorted(position), groups, COUPLES)
@@ -90,7 +91,7 @@ def main():
     def field_of(uuid):
         """(logit function of the parent, its surface cloud)."""
         if uuid not in fields:
-            n = position[uuid]
+            items, n = position[uuid]
             np.random.seed(n)
             batch = collate_fields([items[n]])
             a = [batch[k].to(_device) for k in ("surface", "owners", "joints", "parents", "joint_mask")]

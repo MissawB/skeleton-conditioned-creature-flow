@@ -35,6 +35,8 @@ def prepare(input_root: str, work: str) -> Path:
     for shard in root.rglob("test_rg*.npz"):
         if not shard.name.startswith(("fields_", "targets_")):
             _link(cache / "axl" / "test" / shard.name[len("test_"):], shard)
+    for shard in root.rglob("fields_couples_rg*.npz"):
+        _link(cache / "axl_fields_couples" / "test" / shard.name[len("fields_couples_"):], shard)
     _link(cache / "axl" / "test_appendages.npz", next(root.rglob("test_appendages.npz")))
     for pattern in ("kaggle058_*.npz", "fields_trial4_*.npz"):
         for reference in root.rglob(pattern):

@@ -128,6 +128,16 @@ def test_run_kernel_links_the_relative_paths_of_the_scripts(tmp_path):
     assert origin(cache / "axl_fields_shell" / "test" / "rg0000.npz") == "axl-fields-eval"
     assert origin(cache / "haze" / "kaggle058_val_8192.npz") == "axl-fields-eval"
     assert (code / "checkpoints" / "fields_trial14" / "model_epoch_080.pt").read_text() == "weights"
+    assert not (cache / "axl_fields_couples").exists()
+
+
+def test_run_kernel_links_the_chimera_parents(tmp_path):
+    from scripts import kaggle_run_kernel as run
+    inputs = _run_inputs(tmp_path)
+    np.savez(inputs / "axl-fields-eval" / "fields_couples_rg0007.npz", origin=np.array("c"))
+    code = run.prepare(str(inputs), str(tmp_path / "work"))
+    assert (code / "data" / "cache" / "axl_fields_couples" / "test" / "rg0007.npz").exists()
+    assert not (code / "data" / "cache" / "axl" / "test" / "rg0007.npz").exists()
 
 
 def test_run_kernel_links_code_targets_when_mounted(tmp_path):
@@ -173,7 +183,10 @@ def test_eval_dataset_prefixes_test_shards(tmp_path):
     np.savez(fields / "test" / "rg0000.npz", a=np.zeros(1))
     for name in ("kaggle058_val_8192.npz", "fields_trial4_val.npz", "fields_trial13_val.npz"):
         np.savez(haze / name, a=np.zeros(1))
-    eval_dataset(str(cache), str(fields), str(haze), str(tmp_path / "out"))
+    couples = tmp_path / "couples"
+    (couples / "test").mkdir(parents=True)
+    np.savez(couples / "test" / "rg0005.npz", a=np.zeros(1))
+    eval_dataset(str(cache), str(fields), str(haze), str(tmp_path / "out"), str(couples))
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == [
-        "dataset-metadata.json", "fields_test_rg0000.npz", "fields_trial4_val.npz", "kaggle058_val_8192.npz",
+        "dataset-metadata.json", "fields_couples_rg0005.npz", "fields_test_rg0000.npz", "fields_trial4_val.npz", "kaggle058_val_8192.npz",
         "test_appendages.npz", "test_rg0000.npz"]

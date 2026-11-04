@@ -57,7 +57,7 @@ def fields_dataset(fields_dir: str, cache_dir: str, out_dir: str) -> int:
     _metadata(Path(out_dir), FIELDS_DATASET)
     return size
 
-def eval_dataset(cache_dir: str, fields_dir: str, haze_dir: str, out_dir: str) -> int:
+def eval_dataset(cache_dir: str, fields_dir: str, haze_dir: str, out_dir: str, couples_dir: str = "data/cache/axl_fields_couples") -> int:
     """
     What scoring on Kaggle reads beyond the training datasets, flat at the dataset root: test shards of the main cache
     (test_rg*) and of the field cache (fields_test_rg*), the test annex, the reference and ceiling clouds of the 60 + 60
@@ -67,6 +67,7 @@ def eval_dataset(cache_dir: str, fields_dir: str, haze_dir: str, out_dir: str) -
     shards = lambda folder: [f for f in sorted((folder / "test").glob("rg*.npz")) if not f.name.endswith(".tmp.npz")]
     files = {f"test_{f.name}": f for f in shards(cache)}
     files.update({f"fields_test_{f.name}": f for f in shards(Path(fields_dir))})
+    files.update({f"fields_couples_{f.name}": f for f in shards(Path(couples_dir))})   # the hand-picked chimera parents
     files["test_appendages.npz"] = cache / "test_appendages.npz"
     for pattern in ("kaggle058_*_8192.npz", "fields_trial4_*.npz"):
         files.update({f.name: f for f in sorted(haze.glob(pattern))})
