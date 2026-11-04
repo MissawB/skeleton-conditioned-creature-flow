@@ -1,6 +1,6 @@
 import pytest
 import torch
-from models.bone_fields import BoneFieldAE, joint_frames
+from models.bone_fields import BoneFieldAE, farthest_points, joint_frames
 
 
 def _toy_batch(n=64):
@@ -142,3 +142,55 @@ def test_resnet_codes_only_see_their_own_points():
     for j in (0, 1, 3):
         assert torch.allclose(a[0, j], b[0, j], atol=1e-6)
     assert not torch.allclose(a[0, 2], b[0, 2], atol=1e-4)
+
+
+def test_farthest_points_spread_within_each_group():
+    local = torch.tensor([[0., 0, 0], [1., 0, 0], [2., 0, 0], [3., 0, 0], [0., 5, 0], [0., 6, 0]])
+    group = torch.tensor([0, 0, 0, 0, 2, 2])
+    picks = farthest_points(local, group, 3, 3)
+    assert picks[0].tolist() == [3, 0, 1] or picks[0].tolist() == [3, 0, 2]   # farthest from the joint, then spread
+    assert set(picks[2].tolist()) == {4, 5} and picks[2, 0] == 5             # two rows: one repeated
+    assert picks[1].tolist() == [-1, -1, -1]                                  # no rows
+
+
+@pytest.mark.parametrize("neighbours", [False, True])
+def test_anchored_model_ignores_padded_joints_and_far_queries(neighbours):
+    torch.manual_seed(0)
+    m = BoneFieldAE(encoder="resnet", neighbours=neighbours, anchors=4, anchor_dim=8).eval()
+    surface, owners, joints, parents, mask = _toy_batch()
+    pj = torch.cat([joints, torch.zeros(1, 3, 3)], 1)
+    pp = torch.cat([parents, torch.full((1, 3), -2)], 1)
+    pm = torch.cat([mask, torch.zeros(1, 3, dtype=torch.bool)], 1)
+    q = torch.rand(1, 50, 3) * 0.8 - 0.1
+    assert torch.allclose(m(surface, owners, joints, parents, mask, q), m(surface, owners, pj, pp, pm, q), atol=1e-5)
+    far = m(surface, owners, joints, parents, mask, torch.tensor([[[50., 50, 50]]]))
+    assert torch.isfinite(far).all() and (far < 0).all()
+    codes, (position, latents) = m.encode(surface, owners, joints, parents, mask)
+    assert position.shape == (1, 3, 4, 3) and latents.shape == (1, 3, 4, 8) and torch.isfinite(latents).all()
+
+
+def test_anchors_only_see_their_own_points():
+    torch.manual_seed(0)
+    m = BoneFieldAE(code_dim=16, encoder="resnet", anchors=4, anchor_dim=8).eval()
+    surface, owners, joints, parents, mask = _chain()
+    moved = surface.clone()
+    moved[owners == 2] += 0.03
+    (_, (pa, za)), (_, (pb, zb)) = m.encode(surface, owners, joints, parents, mask), m.encode(moved, owners, joints, parents, mask)
+    for j in (0, 1, 3):
+        assert torch.allclose(pa[0, j], pb[0, j]) and torch.allclose(za[0, j], zb[0, j], atol=1e-6)
+    assert not torch.allclose(za[0, 2], zb[0, 2], atol=1e-4)
+
+
+def test_anchored_model_overfits_two_parallel_sticks():
+    torch.manual_seed(0)
+    g = torch.Generator().manual_seed(0)
+    m = BoneFieldAE(code_dim=32, hidden=64, encoder="resnet", neighbours=True, anchors=4, anchor_dim=16)
+    opt = torch.optim.Adam(m.parameters(), lr=1e-3)
+    for _ in range(400):
+        surface, owners, joints, parents, mask, q, occ = _sticks(g=g)
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(m(surface, owners, joints, parents, mask, q), occ.float())
+        opt.zero_grad(); loss.backward(); opt.step()
+    probe = torch.tensor([[[0., 0.25, 0], [-0.03, 0.25, 0], [0.03, 0.25, 0]]])
+    logit = m(surface, owners, joints, parents, mask, probe)[0]
+    assert logit[0] < 0 and logit[1] > 0 and logit[2] > 0
+    assert m.anchor_log_width.grad is not None and m.to_anchor.weight.grad.abs().sum() > 0

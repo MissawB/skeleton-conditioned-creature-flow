@@ -58,6 +58,27 @@ def _group_max(h: torch.Tensor, group: torch.Tensor, n_groups: int) -> torch.Ten
     out = torch.full((n_groups, h.shape[-1]), float("-inf"), device=h.device, dtype=h.dtype)
     return out.scatter_reduce(0, group[:, None].expand_as(h), h, reduce="amax", include_self=True)
 
+@torch.no_grad()
+def farthest_points(local: torch.Tensor, group: torch.Tensor, n_groups: int, m: int) -> torch.Tensor:
+    """
+    (n_groups, m) indices into the rows of local (P,3): farthest point sampling within each group, seeded by its row
+    farthest from the joint (the origin). Groups with fewer rows repeat some; groups without rows hold -1.
+    """
+    local = local.float()
+    rows = torch.arange(len(local), device=local.device)
+    dist, picks = local.norm(dim=-1), []
+    for i in range(m):
+        best = torch.full((n_groups,), -1.0, device=local.device).scatter_reduce(0, group, dist, "amax", include_self=True)
+        hit = dist == best[group]
+        idx = torch.full((n_groups,), -1, device=local.device, dtype=torch.long).scatter_reduce(
+            0, group[hit], rows[hit], "amax", include_self=True)
+        picks.append(idx)
+        new = (local - local[idx.clamp(min=0)][group]).norm(dim=-1)
+        dist = new if i == 0 else torch.minimum(dist, new)
+    return torch.stack(picks, dim=1)
+
+FAR_ANCHOR = 1e4                # local position of a missing anchor: never among a query's nearest
+
 class _ResBlock(nn.Module):
     def __init__(self, size_in: int, size_out: int):
         super().__init__()
@@ -95,15 +116,21 @@ class BoneFieldAE(nn.Module):
     encoder (tokens=0 only): "mlp" is a point MLP then one max per joint; "resnet" reads Fourier features of the local
     points with enc_layers residual blocks of width enc_hidden (default hidden) pooled per joint in between
     (Occupancy Networks' ResnetPointnet).
+    anchors (resnet only): each joint also carries that many latents anchored on its points by farthest point sampling,
+    each max-pooled from the points nearer to it than to the joint's other anchors; a query reads the anchor_read
+    nearest anchors of each neighbour joint, weighted by distance, with its offset to them (3DILG, 3DShape2VecSet):
+    parts far from their bone are described near their surface, not only by one code at the joint.
     """
     def __init__(self, code_dim: int = 64, hidden: int = 128, enc_layers: int = 3, dec_layers: int = 4, fourier: int = 6,
                  k_nearest: int = 8, temperature: float = 0.05, tokens: int = 0, heads: int = 4, neighbours: bool = False,
-                 encoder: str = "mlp", enc_hidden: int = 0):
+                 encoder: str = "mlp", enc_hidden: int = 0, anchors: int = 0, anchor_dim: int = 64, anchor_read: int = 3):
         super().__init__()
         assert not (neighbours and tokens), "neighbours is only implemented for one code per joint"
         assert encoder in ("mlp", "resnet") and not (encoder == "resnet" and tokens), "resnet is only implemented for one code per joint"
         self.k, self.temperature, self.fourier, self.tokens, self.heads = k_nearest, temperature, fourier, tokens, heads
         self.neighbours, self.encoder = neighbours, encoder
+        assert not anchors or encoder == "resnet", "anchors are only implemented with the resnet encoder"
+        self.anchors, self.anchor_read = anchors, anchor_read
         local_dim = 3 + 6 * fourier + 1
         if encoder == "resnet":
             self.point_net = _GroupResEncoder(3 + 6 * fourier + int(neighbours), enc_hidden or hidden, enc_layers)
@@ -116,7 +143,10 @@ class BoneFieldAE(nn.Module):
             self.to_kv = nn.Linear(hidden, 2 * hidden)
             self.token_mlp = _mlp([hidden, hidden, hidden])
             self.read = nn.Linear(local_dim, code_dim)
-        self.decoder = _mlp([local_dim + code_dim] + [hidden] * dec_layers + [1])
+        if anchors:
+            self.to_anchor = nn.Linear(enc_hidden or hidden, anchor_dim)
+            self.anchor_log_width = nn.Parameter(torch.tensor(math.log(0.1)))
+        self.decoder = _mlp([local_dim + code_dim + (anchor_dim + 4 if anchors else 0)] + [hidden] * dec_layers + [1])
 
     def _fourier(self, local: torch.Tensor) -> torch.Tensor:
         freqs = (2.0 ** torch.arange(self.fourier, device=local.device, dtype=local.dtype)) * math.pi
@@ -126,7 +156,7 @@ class BoneFieldAE(nn.Module):
     def encode(self, surface, owners, joints, parents, joint_mask) -> torch.Tensor:
         """
         (B,J,C), or (B,J,M,C) with tokens: features of the points each joint owns, in its frame; joints without points
-        get empty_code.
+        get empty_code. With anchors: (codes, (positions (B,J,A,3) in each joint's frame, latents (B,J,A,anchor_dim))).
         """
         origin, rot, scale = joint_frames(joints, parents, joint_mask)
         B, J = joints.shape[:2]
@@ -138,8 +168,9 @@ class BoneFieldAE(nn.Module):
         local = torch.einsum("bnij,bnj->bni", R, surface - o) / s[..., None]
         if self.encoder == "resnet":
             group = (torch.arange(B, device=owners.device)[:, None] * J + owners).reshape(-1)
-            h = self.point_net(self._fourier(local).reshape(B * owners.shape[1], -1), group, B * J)
-            return self._codes(_group_max(h, group, B * J).view(B, J, -1))
+            local = local.reshape(B * owners.shape[1], 3)
+            h = self.point_net(self._fourier(local), group, B * J)
+            return self._with_anchors(self._codes(_group_max(h, group, B * J).view(B, J, -1)), h, local, group, B, J)
         h = self.point_mlp(self._fourier(local) if self.tokens else local)
         counts = torch.zeros(B, J, device=h.device).scatter_add_(1, owners, torch.ones_like(owners, dtype=torch.float))
         has_points = counts > 0
@@ -173,7 +204,22 @@ class BoneFieldAE(nn.Module):
             h = self.point_net(torch.cat([self._fourier(local), own[:, None]], dim=-1), group, B * J)
         else:
             h = self.point_mlp(torch.cat([local, own[:, None]], dim=-1))
-        return self._codes(_group_max(h, group, B * J).view(B, J, -1))
+        return self._with_anchors(self._codes(_group_max(h, group, B * J).view(B, J, -1)), h, local, group, B, J)
+
+    def _with_anchors(self, codes, h, local, group, B, J):
+        """codes alone, or (codes, (positions, latents)) of the anchors cut from the per-point features h."""
+        if not self.anchors:
+            return codes
+        A = self.anchors
+        picks = farthest_points(local, group, B * J, A)                                     # (B*J,A)
+        position = torch.where((picks >= 0)[..., None], local.float()[picks.clamp(min=0)], torch.full((), FAR_ANCHOR, device=local.device))
+        with torch.no_grad():
+            cell = (local.float()[:, None] - position[group]).norm(dim=-1).argmin(dim=-1)  # nearest anchor of its joint
+        pooled = _group_max(h, group * A + cell, B * J * A)
+        filled = torch.isfinite(pooled[:, 0])                                                 # repeated anchors own no row
+        latents = torch.where(filled[:, None], self.to_anchor(torch.where(filled[:, None], pooled, torch.zeros_like(pooled))), 0)
+        position = torch.where(filled.view(B * J, A)[..., None], position, torch.full((), FAR_ANCHOR, device=local.device))
+        return codes, (position.view(B, J, A, 3), latents.view(B, J, A, -1))
 
     def _codes(self, pooled: torch.Tensor) -> torch.Tensor:
         """(B,J,C) codes from per-joint pooled features (-inf for joints without points, which get empty_code)."""
@@ -197,6 +243,7 @@ class BoneFieldAE(nn.Module):
 
     def decode(self, codes, joints, parents, joint_mask, query) -> torch.Tensor:
         """(B,Q) occupancy logits: soft maximum over the k nearest joint segments of each query."""
+        codes, anchors = codes if isinstance(codes, tuple) else (codes, None)
         origin, rot, scale = joint_frames(joints, parents, joint_mask)
         dist = _segment_distance(query, origin, rot[..., 0, :], scale)
         dist = dist.masked_fill(~joint_mask[:, None], float("inf"))
@@ -219,10 +266,26 @@ class BoneFieldAE(nn.Module):
             c = torch.einsum("bqkm,bqkmc->bqkc", w.softmax(-1), c)
         else:
             c = c.view(B, Q, k, -1)
-        features = torch.cat([position, c], dim=-1)
+        features = torch.cat([position, c] + ([] if anchors is None else self._read_anchors(anchors, flat, local)), dim=-1)
         logit = self.decoder(features)[..., 0] - FAR_WIDTH * F.softplus((d - FAR) / FAR_WIDTH) * 50
         logit = torch.where(valid, logit, torch.full_like(logit, MASKED))
         return self.temperature * torch.logsumexp(logit / self.temperature, dim=-1)
+
+    def _read_anchors(self, anchors, flat, local) -> list:
+        """[(B,Q,k,anchor_dim) distance-weighted latents of the nearest anchors of each neighbour, (B,Q,k,4) offset and its norm]."""
+        position, latents = anchors
+        B, J, A, _ = position.shape
+        Q, k = local.shape[1], local.shape[2]
+        p = torch.gather(position.reshape(B, J, A * 3), 1, flat[..., None].expand(-1, -1, A * 3)).view(B, Q, k, A, 3)
+        d2 = ((p - local.float()[..., None, :]) ** 2).sum(-1)                                # (B,Q,k,A)
+        near_d2, near = d2.topk(min(self.anchor_read, A), dim=-1, largest=False)
+        w = torch.softmax(-near_d2 / self.anchor_log_width.exp(), dim=-1)
+        index = (flat.view(B, Q, k, 1) * A + near).reshape(B, -1)
+        z = torch.gather(latents.reshape(B, J * A, -1), 1, index[..., None].expand(-1, -1, latents.shape[-1]))
+        z = (w[..., None].to(z.dtype) * z.view(B, Q, k, near.shape[-1], -1)).sum(-2)
+        centre = (w[..., None] * torch.gather(p, 3, near[..., None].expand(-1, -1, -1, -1, 3))).sum(-2)
+        offset = torch.where((near_d2[..., :1] < FAR_ANCHOR), local.float() - centre, torch.zeros_like(centre))
+        return [z.to(local.dtype), offset.to(local.dtype), offset.norm(dim=-1, keepdim=True).to(local.dtype)]
 
     def forward(self, surface, owners, joints, parents, joint_mask, query) -> torch.Tensor:
         return self.decode(self.encode(surface, owners, joints, parents, joint_mask), joints, parents, joint_mask, query)
