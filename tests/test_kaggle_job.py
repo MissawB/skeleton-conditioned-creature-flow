@@ -95,3 +95,85 @@ def test_fields_kernel_prepares_both_caches(tmp_path):
     assert (code / "scripts" / "train_fields.py").exists()
     assert "a" in np.load(cache / "train" / "rg0000.npz").files and "new" in np.load(cache / "train_appendages.npz").files
     assert "f" in np.load(fields / "train" / "rg0000.npz").files and not list(checkpoints.iterdir())
+
+
+def _run_inputs(tmp_path, checkpoint=True):
+    inputs = tmp_path / "input"
+    for folder, names in {"axl-cache-train": ["rg0000.npz", "train_appendages.npz"],
+                          "axl-fields-train": ["fields_rg0000.npz", "train_appendages.npz"],
+                          "axl-fields-eval": ["test_rg0000.npz", "test_appendages.npz", "fields_test_rg0000.npz",
+                                              "kaggle058_val_8192.npz", "fields_trial4_val.npz"]}.items():
+        (inputs / folder).mkdir(parents=True)
+        for name in names:
+            np.savez(inputs / folder / name, origin=np.array(folder))
+    (inputs / "creature-body-code").mkdir()
+    with zipfile.ZipFile(inputs / "creature-body-code" / "code.bundle", "w") as z:
+        z.writestr("scripts/eval_fields.py", "print('hi')")
+        if checkpoint:
+            z.writestr("resume/fields_trial14/model_epoch_080.pt", "weights")
+    return inputs
+
+
+def test_run_kernel_links_the_relative_paths_of_the_scripts(tmp_path):
+    from scripts import kaggle_run_kernel as run
+    code = run.prepare(str(_run_inputs(tmp_path)), str(tmp_path / "work"))
+    cache = code / "data" / "cache"
+    origin = lambda p: str(np.load(p)["origin"])
+    assert (code / "scripts" / "eval_fields.py").exists()
+    assert origin(cache / "axl" / "train" / "rg0000.npz") == "axl-cache-train"
+    assert origin(cache / "axl" / "train_appendages.npz") == "axl-fields-train"     # the cache dataset's annex is older
+    assert origin(cache / "axl" / "test" / "rg0000.npz") == "axl-fields-eval"
+    assert origin(cache / "axl" / "test_appendages.npz") == "axl-fields-eval"
+    assert origin(cache / "axl_fields_shell" / "train" / "rg0000.npz") == "axl-fields-train"
+    assert origin(cache / "axl_fields_shell" / "test" / "rg0000.npz") == "axl-fields-eval"
+    assert origin(cache / "haze" / "kaggle058_val_8192.npz") == "axl-fields-eval"
+    assert (code / "checkpoints" / "fields_trial14" / "model_epoch_080.pt").read_text() == "weights"
+
+
+def test_run_kernel_links_code_targets_when_mounted(tmp_path):
+    from scripts import kaggle_run_kernel as run
+    inputs = _run_inputs(tmp_path)
+    assert not (run.prepare(str(inputs), str(tmp_path / "w1")) / "data" / "cache" / "axl_code_targets").exists()
+    (inputs / "axl-code-targets").mkdir()
+    for name in ("targets_train_rg0003.npz", "targets_test_rg0001.npz"):
+        np.savez(inputs / "axl-code-targets" / name, origin=np.array("t"))
+    targets = run.prepare(str(inputs), str(tmp_path / "w2")) / "data" / "cache" / "axl_code_targets"
+    assert (targets / "train" / "rg0003.npz").exists() and (targets / "test" / "rg0001.npz").exists()
+
+
+def test_run_kernel_runs_every_command_and_reports_failures(tmp_path):
+    from scripts import kaggle_run_kernel as run
+    ok = "import pathlib; pathlib.Path('done.txt').write_text('x')"
+    assert run.run_commands([["-c", "raise SystemExit(3)"], ["-c", ok]], tmp_path, minutes=5) == [3, 0]
+    assert (tmp_path / "done.txt").exists()
+
+
+def test_run_kernel_starts_nothing_past_its_budget(tmp_path):
+    from scripts import kaggle_run_kernel as run
+    assert run.run_commands([["-c", "pass"]], tmp_path, minutes=0) == [None]
+
+
+def test_run_metadata_mounts_the_eval_dataset(tmp_path):
+    from scripts.kaggle_job import run_metadata, write_run_kernel
+    m = run_metadata()
+    assert m["id"] == "missawb/creature-gpu-run" and m["is_private"] and m["enable_gpu"] and not m["enable_internet"]
+    assert "missawb/axl-fields-eval" in m["dataset_sources"] and "missawb/axl-code-targets" not in m["dataset_sources"]
+    assert "missawb/axl-code-targets" in run_metadata(targets=True)["dataset_sources"]
+    write_run_kernel(str(tmp_path), ["scripts/eval_fields.py --set val --out '/kaggle/working/out/a b.npz'"], 120)
+    source = (tmp_path / "kernel.py").read_text(encoding="utf-8")
+    assert "MINUTES = 120" in source and "['scripts/eval_fields.py', '--set', 'val', '--out', '/kaggle/working/out/a b.npz']" in source
+
+
+def test_eval_dataset_prefixes_test_shards(tmp_path):
+    from scripts.kaggle_job import eval_dataset
+    cache, fields, haze = tmp_path / "cache", tmp_path / "fields", tmp_path / "haze"
+    (cache / "test").mkdir(parents=True); (fields / "test").mkdir(parents=True); haze.mkdir()
+    np.savez(cache / "test" / "rg0000.npz", a=np.zeros(1))
+    np.savez(cache / "test_appendages.npz", a=np.zeros(1))
+    np.savez(fields / "test" / "rg0000.npz", a=np.zeros(1))
+    for name in ("kaggle058_val_8192.npz", "fields_trial4_val.npz", "fields_trial13_val.npz"):
+        np.savez(haze / name, a=np.zeros(1))
+    eval_dataset(str(cache), str(fields), str(haze), str(tmp_path / "out"))
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == [
+        "dataset-metadata.json", "fields_test_rg0000.npz", "fields_trial4_val.npz", "kaggle058_val_8192.npz",
+        "test_appendages.npz", "test_rg0000.npz"]

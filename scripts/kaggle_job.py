@@ -6,6 +6,7 @@ hand with the kaggle CLI, after the user agreed to the sizes printed here.
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 USER = "missawb"
 CACHE_DATASET, CODE_DATASET, KERNEL = f"{USER}/axl-cache-train", f"{USER}/creature-body-code", f"{USER}/creature-body-train"
 FIELDS_DATASET, FIELDS_KERNEL = f"{USER}/axl-fields-train", f"{USER}/creature-fields-train"
+EVAL_DATASET, TARGETS_DATASET, RUN_KERNEL = f"{USER}/axl-fields-eval", f"{USER}/axl-code-targets", f"{USER}/creature-gpu-run"
 CODE_PATHS = ("models", "data", "pipeline", "scripts", "configs", "requirements.txt")
 
 def _metadata(folder: Path, dataset_id: str) -> None:
@@ -55,6 +57,23 @@ def fields_dataset(fields_dir: str, cache_dir: str, out_dir: str) -> int:
     _metadata(Path(out_dir), FIELDS_DATASET)
     return size
 
+def eval_dataset(cache_dir: str, fields_dir: str, haze_dir: str, out_dir: str) -> int:
+    """
+    What scoring on Kaggle reads beyond the training datasets, flat at the dataset root: test shards of the main cache
+    (test_rg*) and of the field cache (fields_test_rg*), the test annex, the reference and ceiling clouds of the 60 + 60
+    creatures. Returns their size in bytes.
+    """
+    cache, haze = Path(cache_dir), Path(haze_dir)
+    shards = lambda folder: [f for f in sorted((folder / "test").glob("rg*.npz")) if not f.name.endswith(".tmp.npz")]
+    files = {f"test_{f.name}": f for f in shards(cache)}
+    files.update({f"fields_test_{f.name}": f for f in shards(Path(fields_dir))})
+    files["test_appendages.npz"] = cache / "test_appendages.npz"
+    for pattern in ("kaggle058_*_8192.npz", "fields_trial4_*.npz"):
+        files.update({f.name: f for f in sorted(haze.glob(pattern))})
+    size = _link_all(files, Path(out_dir))
+    _metadata(Path(out_dir), EVAL_DATASET)
+    return size
+
 def make_bundle(out_dir: str, extra_files: dict) -> list:
     """code.bundle (a zip Kaggle leaves packed) with the tracked code and extra_files {name in bundle: local path}."""
     out = Path(out_dir)
@@ -88,6 +107,22 @@ def write_kernel(out_dir: str, minutes: int, config: str, train_args: list, fiel
     (out / "kernel.py").write_text(source, encoding="utf-8")
     (out / "kernel-metadata.json").write_text(json.dumps(kernel_metadata(minutes, config, train_args, fields), indent=2), encoding="utf-8")
 
+def run_metadata(targets: bool = False) -> dict:
+    sources = [CACHE_DATASET, FIELDS_DATASET, EVAL_DATASET, CODE_DATASET] + ([TARGETS_DATASET] if targets else [])
+    return {"id": RUN_KERNEL, "title": RUN_KERNEL.split("/")[1], "code_file": "kernel.py", "language": "python",
+            "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_tpu": False, "enable_internet": False,
+            "machine_shape": "", "dataset_sources": sources, "competition_sources": [], "kernel_sources": [], "model_sources": []}
+
+def write_run_kernel(out_dir: str, commands: list, minutes: int, targets: bool = False) -> None:
+    """Kernel folder running commands (strings as typed in a shell, the python interpreter left out) in order."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    parsed = [shlex.split(c) for c in commands]
+    source = (ROOT / "scripts" / "kaggle_run_kernel.py").read_text(encoding="utf-8")
+    source = source.replace("MINUTES = 690", f"MINUTES = {minutes}").replace("COMMANDS = []", f"COMMANDS = {parsed!r}")
+    (out / "kernel.py").write_text(source, encoding="utf-8")
+    (out / "kernel-metadata.json").write_text(json.dumps(run_metadata(targets), indent=2), encoding="utf-8")
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -98,8 +133,19 @@ def main():
     f.add_argument("--fields-dir", default="data/cache/axl_fields_shell")
     f.add_argument("--cache-dir", default="data/cache/axl")
     f.add_argument("--out", default="build/kaggle/axl-fields-train")
+    v = sub.add_parser("eval-export")
+    v.add_argument("--cache-dir", default="data/cache/axl")
+    v.add_argument("--fields-dir", default="data/cache/axl_fields_shell")
+    v.add_argument("--haze-dir", default="data/cache/haze")
+    v.add_argument("--out", default="build/kaggle/axl-fields-eval")
+    r = sub.add_parser("run")
+    r.add_argument("--command", action="append", required=True, dest="commands", help="script and arguments, repeatable")
+    r.add_argument("--minutes", type=int, default=690)
+    r.add_argument("--targets", action="store_true", help="also mount the code targets")
+    r.add_argument("--out", default="build/kaggle/run_kernel")
     b = sub.add_parser("bundle")
     b.add_argument("--resume", default=None, help="checkpoint the next session starts from")
+    b.add_argument("--checkpoint", action="append", default=[], help="checkpoints/<name>/<file> to carry to code/checkpoints/<name>/<file>")
     b.add_argument("--out", default="build/kaggle/code")
     k = sub.add_parser("kernel")
     k.add_argument("--minutes", type=int, default=690)
@@ -114,8 +160,15 @@ def main():
     elif args.command == "fields-export":
         size = fields_dataset(args.fields_dir, args.cache_dir, args.out)
         print(f"{args.out}: {size / 1e9:.2f} GB ({FIELDS_DATASET}, private)")
+    elif args.command == "eval-export":
+        size = eval_dataset(args.cache_dir, args.fields_dir, args.haze_dir, args.out)
+        print(f"{args.out}: {size / 1e9:.2f} GB ({EVAL_DATASET}, private)")
+    elif args.command == "run":
+        write_run_kernel(args.out, args.commands, args.minutes, args.targets)
+        print(f"{args.out}: kernel.py + kernel-metadata.json ({RUN_KERNEL}, private, GPU, {args.minutes} min, {len(args.commands)} commands)")
     elif args.command == "bundle":
         extra = {f"resume/{Path(args.resume).name}": args.resume} if args.resume else {}
+        extra.update({f"resume/{Path(c).parent.name}/{Path(c).name}": c for c in args.checkpoint})
         names = make_bundle(args.out, extra)
         print(f"{args.out}/code.bundle: {len(names)} files, {(Path(args.out) / 'code.bundle').stat().st_size / 1e6:.1f} MB ({CODE_DATASET}, private)")
     else:
