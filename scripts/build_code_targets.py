@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import torch
 import yaml
-from data.axl.code_targets import build_split
+from data.axl.code_targets import balanced_choice, build_split
 from data.axl.fields_dataset import FieldDataset
 from scripts.train_fields import build_model
 
@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--prior", type=float, default=1.0)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--max-minutes", type=float, default=None)
+    parser.add_argument("--balanced", type=int, default=None, help="only that many creatures, chosen like the overfit test (animals, big rigs)")
     args = parser.parse_args()
     with open(args.config, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
@@ -31,7 +32,8 @@ def main():
         p.requires_grad_(False)
     items = FieldDataset(d["fields_dir"], d["cache_dir"], args.split, num_surface=d["num_surface"], oversample=1.0)
     print(f"{len(items)} creatures, {device}", flush=True)
-    done = build_split(model, items, args.out, args.split, args.steps, args.prior, device, args.limit, args.max_minutes)
+    done = build_split(model, items, args.out, args.split, args.steps, args.prior, device, args.limit, args.max_minutes,
+                       balanced_choice(items, args.balanced) if args.balanced else None)
     print(f"{done} creatures done", flush=True)
 
 if __name__ == "__main__":

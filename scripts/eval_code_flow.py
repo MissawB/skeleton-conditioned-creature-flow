@@ -14,7 +14,7 @@ import yaml
 from data.axl.dataset import AXLDataset
 from pipeline.recognition import recognition
 from scripts.eval_fields import _plate, field_surface, score_creature, summarize
-from scripts.train_code_flow import build_flow
+from scripts.train_code_flow import build_flow, latest_checkpoint
 from scripts.train_fields import build_model
 
 _device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -41,7 +41,7 @@ def target_surface(ae, target: dict, rig: dict, resolution: int):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--checkpoint", required=True, help="a checkpoint, or a folder to take its last one")
     parser.add_argument("--fields-config", required=True)
     parser.add_argument("--fields-checkpoint", required=True)
     parser.add_argument("--set", choices=("val", "eval", "overfit"), required=True)
@@ -58,7 +58,9 @@ def main():
     with open(args.fields_config, encoding="utf-8") as f:
         fields_cfg = yaml.safe_load(f)
     d = cfg["data"]
-    state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    path = latest_checkpoint(args.checkpoint) if os.path.isdir(args.checkpoint) else args.checkpoint
+    print(path, flush=True)
+    state = torch.load(path, map_location="cpu", weights_only=False)
     flow = build_flow(cfg).to(_device).eval()
     flow.load_state_dict(state["model"])
     ae = build_model(fields_cfg).to(_device).eval()

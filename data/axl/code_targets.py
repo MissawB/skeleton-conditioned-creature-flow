@@ -57,18 +57,28 @@ def _creature(model, items, n: int, seed: int, steps: int, prior: float, device:
     return {"uuid": items.uuid(n), "codes": half(refined[0][0]), "positions": half(position), "latents": half(latents),
             "agreement": float(((before > 0) == (after > 0)).float().mean())}
 
+def balanced_choice(items, count: int, **rules) -> set:
+    """The uuids overfit_uuids picks among a FieldDataset, before any target exists."""
+    from types import SimpleNamespace
+    from data.axl.code_dataset import overfit_uuids
+    rng = np.random.default_rng(0)
+    counts = np.array([len(items.axl.deformed(i, rng, augment=False)["joints"]) for _, _, i in items.items])
+    named = SimpleNamespace(items=[(items.uuid(n), n) for n in range(len(items))], groups=items.groups, joint_counts=lambda: counts)
+    return overfit_uuids(named, count, **rules)
+
 def build_split(model, items, out_dir, split: str, steps: int = 50, prior: float = 1.0, device: str = "cuda",
-                limit: int = None, minutes: float = None) -> int:
+                limit: int = None, minutes: float = None, only: set = None) -> int:
     """
     Writes the missing target shards of a FieldDataset, one per field shard (.tmp then renamed, so a cut session leaves
     only finished shards); returns the number of creatures done. limit stops after that many, whole shards unwritten
-    beyond them; minutes stops before starting a shard past the budget.
+    beyond them; minutes stops before starting a shard past the budget; only keeps those creatures.
     """
     folder = Path(out_dir) / split
     folder.mkdir(parents=True, exist_ok=True)
     by_shard = {}
     for n, (s, k, _) in enumerate(items.items):
-        by_shard.setdefault(s, []).append((n, k))
+        if only is None or items.uuid(n) in only:
+            by_shard.setdefault(s, []).append((n, k))
     began, done = time.time(), 0
     for s, rows in sorted(by_shard.items()):
         name = Path(items.shards[s]["path"]).name

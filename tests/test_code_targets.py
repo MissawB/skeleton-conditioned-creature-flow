@@ -87,3 +87,22 @@ def test_limit_stops_after_that_many_creatures(tmp_path):
     items = FieldDataset(fields, cache, "train", num_surface=128)
     assert build_split(_model(), items, tmp_path / "t", "train", steps=1, device="cpu", limit=1) == 1
     assert len(load_targets(tmp_path / "t", "train")) == 1
+
+
+def test_only_builds_the_given_creatures_and_writes_no_empty_shard(tmp_path):
+    cache, fields = _fields(tmp_path)
+    items = FieldDataset(fields, cache, "train", num_surface=128)
+    chosen = {items.uuid(0)}
+    assert build_split(_model(), items, tmp_path / "t", "train", steps=1, device="cpu", only=chosen) == 1
+    assert set(load_targets(tmp_path / "t", "train")) == chosen
+    assert len(list((tmp_path / "t" / "train").glob("rg*.npz"))) == len({items.items[0][0]})
+
+
+def test_balanced_choice_names_creatures_of_the_field_cache(tmp_path):
+    from data.axl.code_targets import balanced_choice
+    cache, fields = _fields(tmp_path)
+    items = FieldDataset(fields, cache, "train", num_surface=128)
+    everyone = {items.uuid(n) for n in range(len(items))}
+    picked = balanced_choice(items, 2, animals=1, big=0)
+    assert len(picked) == 2 and picked <= everyone
+    assert picked == balanced_choice(items, 2, animals=1, big=0)

@@ -19,6 +19,11 @@ from scripts.train_fields import AMP, micro_batches
 
 KEYS = ("codes", "positions", "latents", "joints", "parents", "presence", "joint_mask", "points")
 
+def latest_checkpoint(folder: str):
+    """The checkpoint of the highest epoch in a folder (epochs compared as numbers: 1000 comes after 900), or None."""
+    found = glob.glob(os.path.join(folder, "model_epoch_*.pt"))
+    return max(found, key=lambda p: int(os.path.basename(p)[len("model_epoch_"):-len(".pt")])) if found else None
+
 def build_flow(cfg: dict) -> BoneCodeFlow:
     m = cfg["model"]
     return BoneCodeFlow(BoneCodeDenoiser(**m["denoiser"]), ShapeEncoder(z_dim=m["denoiser"]["z_dim"], **m.get("shape_encoder", {})),
@@ -52,9 +57,9 @@ def main():
     scaler = torch.amp.GradScaler("cuda") if args.mixed_precision == "fp16" and device == "cuda" else None
     start = 1
     if args.resume:
-        found = sorted(glob.glob(os.path.join(ckpt_dir, "model_epoch_*.pt")))
+        found = latest_checkpoint(ckpt_dir)
         if found:
-            state = torch.load(found[-1], map_location="cpu", weights_only=False)
+            state = torch.load(found, map_location="cpu", weights_only=False)
             flow.load_state_dict(state["model"]); opt.load_state_dict(state["optimizer"])
             if scaler is not None and "scaler" in state:
                 scaler.load_state_dict(state["scaler"])

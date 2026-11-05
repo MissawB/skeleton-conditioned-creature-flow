@@ -205,3 +205,11 @@ def test_train_code_flow_resumes(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["t", "--config", str(path), "--resume"])
     main()
     assert sorted(os.listdir(tmp_path / "ckpt")) == ["model_epoch_001.pt", "model_epoch_002.pt"]
+
+
+def test_latest_checkpoint_orders_epochs_as_numbers(tmp_path):
+    from scripts.train_code_flow import latest_checkpoint
+    assert latest_checkpoint(str(tmp_path)) is None
+    for epoch in (100, 900, 1000):
+        (tmp_path / f"model_epoch_{epoch:03d}.pt").write_text("x")
+    assert latest_checkpoint(str(tmp_path)).endswith("model_epoch_1000.pt")
