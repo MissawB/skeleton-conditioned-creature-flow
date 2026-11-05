@@ -106,3 +106,28 @@ def test_reprojection_reads_the_cloud_on_the_child_rig():
     assert seen["owners"].tolist()[0] == [1, 2, 2]
     assert first.shape == (2,) and torch.isfinite(first).all()
     assert not torch.allclose(first, other)
+
+
+def test_reprojection_masks_the_joints_left_empty():
+    from pipeline.field_blend import reprojected_logit
+    model = _small_field_model()
+    joints = torch.tensor([[0., 0, 0], [0., 1, 0], [1., 1, 0], [1., 2, 0]])
+    parents = torch.tensor([-1, 0, 1, 2])
+    g = torch.Generator().manual_seed(0)
+    along = lambda a, b, n: a + torch.rand(n, 1, generator=g) * (b - a)
+    # Two bones well covered, a third with a few stray points that must go back to the bones kept
+    cloud = torch.cat([along(joints[0], joints[1], 40), along(joints[1], joints[2], 40), along(joints[2], joints[3], 3)])
+    seen = {}
+    encode, decode = model.encode, model.decode
+    def spy_encode(surface, owners, joints, parents, mask):
+        seen["owners"], seen["encoded"] = owners, mask
+        return encode(surface, owners, joints, parents, mask)
+    def spy_decode(codes, joints, parents, mask, query):
+        seen["decoded"] = mask
+        return decode(codes, joints, parents, mask, query)
+    model.encode, model.decode = spy_encode, spy_decode
+    with torch.no_grad():
+        logits = reprojected_logit(model, cloud, joints, parents, min_points=16)(torch.tensor([[0., 0.5, 0.]]))
+    assert seen["encoded"].tolist() == [[False, True, True, False]] and seen["decoded"].tolist() == [[False, True, True, False]]
+    assert 3 not in seen["owners"][0].tolist()
+    assert torch.isfinite(logits).all()

@@ -9,6 +9,7 @@ import numpy as np
 import torch
 
 OUTSIDE = -10.0                 # logit of a query whose nearest bone no parent holds
+MIN_OWNED_POINTS = 16           # points a joint must own for the read back to keep it
 
 def _rotate(offset: torch.Tensor, u: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     """offset turned by the smallest rotation taking unit u to unit v (reflected through the bone when they oppose)."""
@@ -47,13 +48,19 @@ def warp_to_parent(query: torch.Tensor, child_joints: torch.Tensor, child_parent
     v = unit(pb - pa, u)
     return parent_foot + _rotate(query - foot, u, v), bone
 
-def reprojected_logit(model, cloud: torch.Tensor, joints: torch.Tensor, parents: torch.Tensor) -> Callable:
+def reprojected_logit(model, cloud: torch.Tensor, joints: torch.Tensor, parents: torch.Tensor, min_points: int = MIN_OWNED_POINTS) -> Callable:
     """
     Logit function of a cloud (P,3) read back by the auto-encoder on the rig (J,3) / (J,): each point goes to the nearest
     bone, as nothing skins a chimera. The encoder only knows surfaces of real creatures, which should close the tears of a blend.
+    Joints with fewer than min_points points are masked: a fused rig holds many that carry nothing, and their empty codes cut the field.
     """
     owners = _nearest_bone(cloud, joints, parents)[0]
-    mask = torch.ones(len(joints), dtype=torch.bool, device=joints.device)[None]
+    kept = torch.bincount(owners, minlength=len(joints)) >= min_points
+    if kept.any():
+        owners = _nearest_bone(cloud, joints, torch.where(kept, parents, torch.full_like(parents, -1)))[0]
+    else:
+        kept = torch.ones(len(joints), dtype=torch.bool, device=joints.device)
+    mask = kept[None]
     codes = model.encode(cloud[None], owners[None], joints[None], parents[None], mask)
     return lambda q: model.decode(codes, joints[None], parents[None], mask, q.to(joints.device)[None])[0]
 
