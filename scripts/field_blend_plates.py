@@ -62,6 +62,7 @@ def main():
     parser.add_argument("--resolution", type=int, default=256)
     parser.add_argument("--refine", type=int, default=50)
     parser.add_argument("--refine-prior", type=float, default=1.0)
+    parser.add_argument("--reproject", action="store_true", help="adds under each recipe its children read back by the auto-encoder")
     parser.add_argument("--out", required=True, help="prefix of the .png and .json outputs")
     args = parser.parse_args()
     with open(args.config, encoding="utf-8") as f:
@@ -70,7 +71,7 @@ def main():
     from data.axl.chimera_n import fuse_n, union_skeleton
     from data.axl.fields_dataset import FieldDataset, collate_fields
     from models.bone_fields import refine_codes
-    from pipeline.field_blend import blended_logit
+    from pipeline.field_blend import blended_logit, reprojected_logit
     from scripts.chimera_n_plates import perceived_shares
     from scripts.chimera_plates import COUPLES, skeleton_of
     from scripts.eval_fields import field_surface
@@ -106,12 +107,13 @@ def main():
             fields[uuid] = (fn, cloud)
         return fields[uuid]
 
-    rows, measures = [], []
+    rows, measures, reread = [], [], []
     for uuids, weights in [(c, [(w, 1 - w) for w in PLATE_WEIGHTS]) for c in couples] + [(t, list(TRIO_WEIGHTS)) for t in trios]:
         skeletons = [skeleton_of(ds, index[u]) for u in uuids]
         union = union_skeleton(skeletons)
         parent_fields = [field_of(u) for u in uuids]
         row = [(f"parent {u[:8]}", f[1]) for u, f in zip(uuids, parent_fields)]
+        again = [("", None) for _ in uuids]
         for w in weights:
             child = fuse_n(skeletons, w, seed=0, union=union)
             fn = lambda q, child=child: blended_logit([f[0] for f in parent_fields], q.to(_device), child, union)
@@ -123,13 +125,29 @@ def main():
                 shares = perceived_shares(torch.from_numpy(cloud).to(_device), [torch.from_numpy(f[1]).to(_device) for f in parent_fields])
                 measures.append({"uuids": list(uuids), "weights": list(w), "shares": shares.round(3).tolist()})
             print(uuids[0][:8], w, "empty" if cloud is None else "ok", flush=True)
+            if args.reproject:
+                read = None
+                if cloud is not None:
+                    joints, parents = torch.from_numpy(child.joints.astype(np.float32)), torch.from_numpy(child.parents.astype(np.int64))
+                    with torch.no_grad():
+                        back = reprojected_logit(model, torch.from_numpy(cloud).to(_device), joints.to(_device), parents.to(_device))
+                        read = field_surface(back, joints, parents, args.resolution, rng=np.random.default_rng(0), chunk=chunk)
+                again.append((" / ".join(f"{round(100 * x)}" for x in w) + " relu", read))
+                if read is not None and all(f[1] is not None for f in parent_fields):
+                    shares = perceived_shares(torch.from_numpy(read).to(_device), [torch.from_numpy(f[1]).to(_device) for f in parent_fields])
+                    reread.append({"uuids": list(uuids), "weights": list(w), "shares": shares.round(3).tolist()})
+                print(uuids[0][:8], w, "reprojected", "empty" if read is None else "ok", flush=True)
         rows.append(row)
+        if args.reproject:
+            rows.append(again)
         _draw(rows, f"{args.out}.png")
-    weights, shares = np.array([x for m in measures for x in m["weights"]]), np.array([x for m in measures for x in m["shares"]])
-    correlation = float(np.corrcoef(weights, shares)[0, 1]) if len(weights) > 1 else None
+    def correlation_of(found):
+        weights, shares = np.array([x for m in found for x in m["weights"]]), np.array([x for m in found for x in m["shares"]])
+        return float(np.corrcoef(weights, shares)[0, 1]) if len(weights) > 1 else None
+    correlation, again_correlation = correlation_of(measures), correlation_of(reread)
     with open(f"{args.out}.json", "w", encoding="utf-8") as f:
-        json.dump({"correlation": correlation, "measures": measures}, f, indent=1)
-    print(f"weight / perceived share correlation {correlation}", flush=True)
+        json.dump({"correlation": correlation, "measures": measures, "reprojected_correlation": again_correlation, "reprojected": reread}, f, indent=1)
+    print(f"weight / perceived share correlation {correlation}, read back {again_correlation}", flush=True)
 
 if __name__ == "__main__":
     main()

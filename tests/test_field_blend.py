@@ -77,3 +77,32 @@ def test_pick_recipes_keeps_known_couples_and_completes():
     couples, trios = pick_recipes(known, groups, [("a0", "h0", "x", "y"), ("gone", "h1", "x", "y")])
     assert couples[0] == ("a0", "h0") and len(couples) == 6 and not any("gone" in c for c in couples)
     assert all(a != b for a, b in couples) and len(trios) == 3 and all(len(set(t)) == 3 for t in trios)
+
+
+def _small_field_model():
+    from models.bone_fields import BoneFieldAE
+    torch.manual_seed(0)
+    return BoneFieldAE(code_dim=8, hidden=16, enc_layers=2, dec_layers=2, fourier=2, k_nearest=4, encoder="resnet", anchors=3, anchor_dim=4).eval()
+
+
+def test_reprojection_reads_the_cloud_on_the_child_rig():
+    from pipeline.field_blend import reprojected_logit
+    model = _small_field_model()
+    joints = torch.tensor([[0., 0, 0], [0., 1, 0], [1., 1, 0]])
+    parents = torch.tensor([-1, 0, 1])
+    # A cloud around each bone: the owners passed to the encoder are the children of the nearest bones
+    cloud = torch.tensor([[0.05, 0.5, 0.], [0.5, 1.05, 0.], [0.9, 0.95, 0.]])
+    seen = {}
+    encode = model.encode
+    def spy(surface, owners, *rest):
+        seen["owners"] = owners
+        return encode(surface, owners, *rest)
+    model.encode = spy
+    query = torch.tensor([[0., 0.5, 0.], [0.5, 1., 0.]])
+    with torch.no_grad():
+        fn = reprojected_logit(model, cloud, joints, parents)
+        first = fn(query)
+        other = reprojected_logit(model, cloud + 0.2, joints, parents)(query)
+    assert seen["owners"].tolist()[0] == [1, 2, 2]
+    assert first.shape == (2,) and torch.isfinite(first).all()
+    assert not torch.allclose(first, other)

@@ -47,6 +47,16 @@ def warp_to_parent(query: torch.Tensor, child_joints: torch.Tensor, child_parent
     v = unit(pb - pa, u)
     return parent_foot + _rotate(query - foot, u, v), bone
 
+def reprojected_logit(model, cloud: torch.Tensor, joints: torch.Tensor, parents: torch.Tensor) -> Callable:
+    """
+    Logit function of a cloud (P,3) read back by the auto-encoder on the rig (J,3) / (J,): each point goes to the nearest
+    bone, as nothing skins a chimera. The encoder only knows surfaces of real creatures, which should close the tears of a blend.
+    """
+    owners = _nearest_bone(cloud, joints, parents)[0]
+    mask = torch.ones(len(joints), dtype=torch.bool, device=joints.device)[None]
+    codes = model.encode(cloud[None], owners[None], joints[None], parents[None], mask)
+    return lambda q: model.decode(codes, joints[None], parents[None], mask, q.to(joints.device)[None])[0]
+
 def blended_logit(logit_fns: list, query: torch.Tensor, child, union) -> torch.Tensor:
     """(Q,) logits of the child (fuse_n's ChildN, with its Union); logit_fns[i](points (P,3)) -> (P,) is the field of parent i."""
     device, dtype = query.device, query.dtype
