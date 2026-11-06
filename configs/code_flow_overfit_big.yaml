@@ -1,0 +1,27 @@
+# Overfit gate with a bigger denoiser: same 100 creatures and steps as code_flow_overfit.yaml, which stalled while 6 creatures passed
+data:
+  cache_dir: "data/cache/axl"
+  targets_dir: "data/cache/axl_code_targets"
+  overfit: 100
+  animal_ratio: 0.5
+  num_cloud: 2048
+  num_workers: 2
+model:
+  z_dropout: 0.1          # the null code gives the "without z" control of the spec without a second training
+  denoiser:
+    hidden: 384
+    layers: 8
+    heads: 8
+    anchors: 16
+    code_dim: 128
+    anchor_dim: 64
+    z_dim: 64
+training:
+  batch_size: 16
+  micro_batch: 4
+  learning_rate: 0.0002
+  weight_decay: 0.00001
+  num_epochs: 1000
+  save_every: 100
+  checkpoint_dir: "checkpoints/code_flow_overfit_big"
+  device: "cuda"

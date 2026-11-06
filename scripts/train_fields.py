@@ -73,18 +73,25 @@ def micro_batches(batch: dict, size: int) -> list:
         return [batch]
     return [{k: v[i:i + size] for k, v in batch.items()} for i in range(0, n, size)]
 
-def _step(model, batch, device, n_near=None, precision="bf16", mining=None):
+def latent_penalty(codes, joint_mask: torch.Tensor) -> torch.Tensor:
+    """Mean square of the codes, plus that of the anchor latents if any, over the real joints: what a generator must draw stays small."""
+    codes, anchors = codes if isinstance(codes, tuple) else (codes, None)
+    penalty = (codes[joint_mask].float() ** 2).mean()
+    return penalty if anchors is None else penalty + (anchors[1][joint_mask].float() ** 2).mean()
+
+def _step(model, batch, device, n_near=None, precision="bf16", mining=None, latent_reg=0.0):
     """
     BCE and accuracy of a batch; with n_near the BCE is weighted by balanced_weights. mining = (pool_near, n_near,
     num_query, hard_share) scores the batch's candidate queries without gradients and trains on select_queries.
+    latent_reg adds that weight times latent_penalty to the loss.
     """
     args = [batch[k].to(device) for k in ARGS]
     occ = batch["occ"].to(device)
     with torch.autocast("cuda", dtype=AMP.get(precision, torch.bfloat16), enabled=device == "cuda" and precision in AMP):
+        codes = model.encode(*args[:5])
         if mining is None:
-            logits = model(*args)
+            logits = model.decode(codes, *args[2:5], args[5])
         else:
-            codes = model.encode(*args[:5])
             query = args[5]
             if mining[3] > 0:
                 with torch.no_grad():
@@ -97,6 +104,8 @@ def _step(model, batch, device, n_near=None, precision="bf16", mining=None):
             logits = model.decode(codes, *args[2:5], torch.gather(query, 1, pick[..., None].expand(-1, -1, 3)))
     weight = balanced_weights(occ, n_near) if n_near is not None else None
     loss = F.binary_cross_entropy_with_logits(logits.float(), occ.float(), weight=weight)
+    if latent_reg:
+        loss = loss + latent_reg * latent_penalty(codes, args[4])
     return loss, ((logits.float() > 0) == occ).float().mean()
 
 def main():
@@ -157,7 +166,7 @@ def main():
             opt.zero_grad(set_to_none=True)
             loss, n = 0.0, len(batch["uuid"])
             for part in micro_batches(batch, t.get("micro_batch", 0)):    # gradient accumulation: same step, less memory
-                part_loss = _step(model, part, device, n_near, args.mixed_precision, mining)[0] * (len(part["uuid"]) / n)
+                part_loss = _step(model, part, device, n_near, args.mixed_precision, mining, t.get("latent_reg", 0.0))[0] * (len(part["uuid"]) / n)
                 (scaler.scale(part_loss) if scaler is not None else part_loss).backward()
                 loss += part_loss.detach()
             if scaler is not None:

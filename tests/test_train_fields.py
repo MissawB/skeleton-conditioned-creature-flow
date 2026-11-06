@@ -139,3 +139,28 @@ def test_train_fields_runs_with_micro_batches(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["train_fields.py", "--config", str(config), "--checkpoint-dir", str(tmp_path / "ckpt")])
     main()
     assert os.listdir(tmp_path / "ckpt") == ["model_epoch_001.pt"]
+
+
+def test_latent_penalty_ignores_padded_joints():
+    from scripts.train_fields import latent_penalty
+    mask = torch.tensor([[True, False]])
+    codes = torch.tensor([[[1.0, 1.0], [100.0, 100.0]]])
+    latents = 2 * torch.ones(1, 2, 3, 4)
+    latents[0, 1] = 100.0
+    assert latent_penalty(codes, mask).item() == 1.0
+    assert latent_penalty((codes, (torch.zeros(1, 2, 3, 3), latents)), mask).item() == 5.0     # 1 for the code, 4 for the latents
+
+
+def test_step_adds_the_latent_penalty_to_the_loss():
+    from models.bone_fields import BoneFieldAE
+    from scripts.train_fields import ARGS, _step, latent_penalty
+    torch.manual_seed(0)
+    model = BoneFieldAE(code_dim=8, hidden=16, encoder="resnet", enc_hidden=16, anchors=2, anchor_dim=4, neighbours=True).eval()
+    batch = {"surface": torch.randn(1, 32, 3), "owners": torch.randint(0, 2, (1, 32)), "joints": torch.tensor([[[0.0, 0, 0], [0, 0.5, 0]]]),
+             "parents": torch.tensor([[-1, 0]]), "joint_mask": torch.ones(1, 2, dtype=torch.bool), "query": torch.randn(1, 16, 3),
+             "occ": torch.randint(0, 2, (1, 16)).bool()}
+    plain = _step(model, batch, "cpu")[0]
+    penalised = _step(model, batch, "cpu", latent_reg=0.5)[0]
+    expected = 0.5 * latent_penalty(model.encode(*[batch[k] for k in ARGS[:5]]), batch["joint_mask"])
+    assert torch.isclose(penalised - plain, expected, atol=1e-5)
+    assert expected > 0
