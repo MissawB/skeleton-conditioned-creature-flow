@@ -210,3 +210,44 @@ Je recommande de **lancer d'abord l'essai 13** : il prolonge directement la sond
 - Duan et al., *Curriculum DeepSDF*, ECCV 2020 — https://arxiv.org/abs/2003.08593
 - Cremer, Li, Duvenaud, *Inference Suboptimality in Variational Autoencoders*, ICML 2018 — https://arxiv.org/abs/1801.03558
 - Rapport précédent : `reports/État de l'art champs par os.md` (3 novembre 2026), pour NASA, LEAP, PTF, COAP, 3DILG, 3DShape2VecSet, Mosaic-SDF, 3PSDF, les UDF et Objaverse++.
+
+## Fusion directe relue par l'auto-encodeur (2026-11-05)
+
+Fusion directe des champs parents, puis nuage relu par l'encodeur de l'essai 14 sur le squelette de l'enfant, sans affinage. Planche : 6 couples et 3 trios, 2 lancers Kaggle.
+
+- Sans masque, les articulations vides du squelette fusionné (104 contre 46 pour un chien à 100/0) découpent le champ, même sur le nuage réel du parent. Les articulations portant moins de 16 points sont donc masquées.
+- Avec masque : les morceaux flottants se referment et les silhouettes tiennent, mais des parois intérieures restent et les parents sont collés, pas fondus. Le renard à 100/0 est coupé en deux, cause non établie.
+- Corrélation poids / part perçue : 0,949 relue, 0,958 directe. Parent dominant des trios inchangé.
+
+Test CPU de l'enveloppe extérieure (remplissage des cavités fermées, 3 couples, résolution 128, parents sans affinage) : presque aucun changement visible, les parois intérieures ne sont pas des cavités fermées. Code retiré. La coupure du renard à 100/0 reste avec des seuils de masque de 4 et 1 point : le seuil n'en est pas la cause.
+
+## Générateur de codes : contrôles du 6 novembre (GPU local)
+
+| Essai | out>0.02 | out>0.05 | lost | lost_far | Reconnaissance |
+|---|---|---|---|---|---|
+| 6 grands squelettes, 256 × 6, 6 000 pas : généré | 0,592 | 0,092 | 0,332 | 0,360 | 100 % (sans valeur sur 6) |
+| 6 grands squelettes : cibles | 0,439 | 0,025 | 0,258 | 0,288 | 100 % |
+| 100 créatures, 256 × 6, environ 6 250 pas : généré | 0,890 | 0,644 | 0,631 | 0,706 | 60 % |
+| 100 créatures, 384 × 8, mêmes pas : généré | 0,813 | 0,441 | 0,519 | 0,571 | 93 % |
+| 100 créatures : cibles | 0,308 | 0,0009 | 0,134 | 0,191 | 100 % |
+
+La règle d'arrêt (`lost` à moins de 1,5 fois les cibles, reconnaissance d'au moins 95 %) reste non tenue : le rapport vaut 3,87. Les créatures se reconnaissent mais restent bosselées. La perte descendait encore quand le taux d'apprentissage est arrivé à zéro. Le test sur 6 créatures avait environ 16 fois plus de pas par créature : la durée d'entraînement est donc une explication aussi plausible que la capacité.
+
+## Piste B : essai 15, ancres plus petites (6 et 7 novembre, GPU local)
+
+Essai 14 avec 8 ancres de 32 valeurs et une pénalité de 0,001 sur le carré moyen des codes et des latents : 384 valeurs par os contre 1 152.
+
+| Créatures de test, codes affinés | out>0.02 | out>0.05 | lost | lost_far |
+|---|---|---|---|---|
+| Essai 14 | 0,145 | 0,0016 | 0,128 | 0,154 |
+| Essai 15 | 0,167 | 0,0022 | 0,145 | 0,176 |
+
+Tous les objectifs restent tenus. Les détails fins s'adoucissent et les ailes de chauve-souris se déchirent davantage.
+
+| Mêmes 100 créatures, générateur 384 × 8, 1 000 époques | out>0.02 | out>0.05 | lost | lost_far | Reconnaissance |
+|---|---|---|---|---|---|
+| Sur les cibles de l'essai 14 : généré | 0,813 | 0,441 | 0,519 | 0,571 | 93 % |
+| Sur les cibles de l'essai 15 : généré | 0,564 | 0,067 | 0,277 | 0,335 | 100 % |
+| Cibles de l'essai 15 | 0,314 | 0,0022 | 0,149 | 0,213 | 100 % |
+
+Le rapport de `lost` passe de 3,87 à 1,86 : la règle d'arrêt (1,5) reste non tenue de peu, la reconnaissance passe (au moins 95 %). Le test mémorise des créatures vues : il ne dit rien des créatures nouvelles ni de la fusion des chimères.
