@@ -13,6 +13,20 @@ import torch
 import yaml
 
 DRAWS = 4
+ABSENT = 0.05       # a fused joint under this presence is left out of the generator's rig: it was only trained on real rigs
+
+def present_rig(child, threshold: float = ABSENT):
+    """The child without its absent joints, each kept joint hanging from its nearest kept ancestor."""
+    from types import SimpleNamespace
+    presence = np.asarray(child.presence)
+    kept = np.flatnonzero(presence >= threshold)
+    position = {int(j): n for n, j in enumerate(kept)}
+    def ancestor(j: int) -> int:
+        j = int(child.parents[j])
+        while j >= 0 and j not in position:
+            j = int(child.parents[j])
+        return position.get(j, -1)
+    return SimpleNamespace(joints=np.asarray(child.joints)[kept], parents=np.array([ancestor(j) for j in kept], np.int64), presence=presence[kept])
 
 def child_z(flow, ds, indices: list, child, weights, seed: int, device: str) -> torch.Tensor:
     """Parents' shape codes read on their clouds without the parts fading in this child, blended with the weights."""
@@ -24,7 +38,8 @@ def child_z(flow, ds, indices: list, child, weights, seed: int, device: str) -> 
     return blend_codes_n(codes, weights)
 
 def child_codes(flow, child, z, seed: int, device: str) -> tuple:
-    """(sampled codes, rig {joints, parents} (1,J,...)) of a fused child."""
+    """(sampled codes, rig {joints, parents} (1,J,...)) of a fused child, on its present joints."""
+    child = present_rig(child)
     joints = torch.from_numpy(np.asarray(child.joints, np.float32))[None].to(device)
     parents = torch.from_numpy(np.asarray(child.parents, np.int64))[None].to(device)
     presence = torch.from_numpy(np.asarray(child.presence, np.float32))[None].to(device)

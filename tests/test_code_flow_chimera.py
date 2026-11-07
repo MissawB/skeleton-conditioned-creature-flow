@@ -41,3 +41,18 @@ def test_child_sample_runs_with_presence():
     child = SimpleNamespace(joints=np.array([[0., 0, 0], [0., 0.4, 0], [0.3, 0.6, 0]]), parents=np.array([-1, 0, 1]), presence=np.array([1., 1., 0.3], np.float32))
     codes, rig = child_codes(flow, child, torch.zeros(1, 4), seed=3, device="cpu")
     assert codes[0].shape == (1, 3, 8) and codes[1][0].shape == (1, 3, 2, 3) and rig["joints"].shape == (1, 3, 3)
+
+
+def test_present_rig_drops_absent_joints_and_rejoins_the_nearest_kept_ancestor():
+    from scripts.code_flow_chimera_plates import present_rig
+    child = SimpleNamespace(joints=np.arange(15.).reshape(5, 3), parents=np.array([-1, 0, 1, 2, 1]), presence=np.array([1., 0.01, 0.5, 0.04, 0.05], np.float32))
+    rig = present_rig(child)
+    assert rig.parents.tolist() == [-1, 0, 0]                        # joints 2 and 4 hang from 0 once 1 is gone, 3 is dropped
+    assert (rig.joints == child.joints[[0, 2, 4]]).all() and np.allclose(rig.presence, [1., 0.5, 0.05])
+
+
+def test_child_codes_sample_the_present_joints_only():
+    from scripts.code_flow_chimera_plates import child_codes
+    child = SimpleNamespace(joints=np.array([[0., 0, 0], [0., 0.4, 0], [0.3, 0.6, 0]]), parents=np.array([-1, 0, 1]), presence=np.array([1., 0., 1.], np.float32))
+    codes, rig = child_codes(_flow(), child, torch.zeros(1, 4), seed=3, device="cpu")
+    assert codes[0].shape == (1, 2, 8) and rig["joints"].shape == (1, 2, 3) and rig["parents"].tolist() == [[-1, 0]]

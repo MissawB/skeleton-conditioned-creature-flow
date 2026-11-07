@@ -1,4 +1,5 @@
-# First test of the bone code generator: targets = refined codes of trial 14 (2000 animals + 1682 humanoids)
+# Bone code generator on all creatures: targets = refined codes of trial 15 (8 x 32 anchors), denoiser of the overfit gate
+# targets_dir is where the Kaggle kernel mounts them; on the PC they are in data/cache/axl_code_targets_t15_full
 data:
   cache_dir: "data/cache/axl"
   targets_dir: "data/cache/axl_code_targets"
@@ -8,19 +9,19 @@ data:
 model:
   z_dropout: 0.1          # the null code gives the "without z" control of the spec without a second training
   denoiser:
-    hidden: 256
-    layers: 6
+    hidden: 384
+    layers: 8
     heads: 8
-    anchors: 16
+    anchors: 8
     code_dim: 128
-    anchor_dim: 64
+    anchor_dim: 32
     z_dim: 64
 training:
   batch_size: 16
-  micro_batch: 8
+  micro_batch: 4
   learning_rate: 0.0002
   weight_decay: 0.00001
-  num_epochs: 100
-  save_every: 5
+  num_epochs: 300
+  save_every: 25
   checkpoint_dir: "checkpoints/code_flow"
   device: "cuda"
