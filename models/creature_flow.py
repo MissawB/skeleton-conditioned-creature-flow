@@ -97,7 +97,7 @@ class CreatureFlowMatching:
                start: Optional[torch.Tensor] = None, t0: float = 0.0) -> Tuple[List[torch.Tensor], torch.Tensor]:
         """
         Euler integration from noise to a cloud in data units; z None generates from the skeleton alone. With a start cloud
-        (B,N,3), integration begins at t0 from the noised start (1 - t0) noise + t0 start, as SDEdit: a draft regenerated.
+        (B,N,3), integration begins at t0 from the noised start (1 - t0) noise + t0 start, as SDEdit (noise paired with the start by OT, as in training): a draft regenerated.
         """
         self.model.eval()
         s = self.model.data_scale
@@ -107,7 +107,13 @@ class CreatureFlowMatching:
         first = 0
         if start is not None:
             first = int(round(t0 * num_steps))
-            x = (1 - first / num_steps) * x + first / num_steps * start.to(joints.device) * s
+            x_1 = start.to(joints.device) * s
+            if self.online_ot:          # the noise of a training path is paired with its cloud by OT; unpaired noise is off the paths
+                seed = int(torch.randint(2 ** 31, (1,), device=x.device, generator=generator))
+                with torch.random.fork_rng(devices=[x.device] if x.is_cuda else []), torch.autocast(joints.device.type, enabled=False):
+                    torch.manual_seed(seed)     # OT's random blocks drawn from the sample's generator: a fixed draw stays fixed
+                    x = ot_match(x.float(), x_1.float(), iters=self.ot_iters).to(x_1.dtype)
+            x = (1 - first / num_steps) * x + first / num_steps * x_1
         trajectory = [(x / s).cpu()] if record_trajectory else []
         for i in range(first, num_steps):
             t = torch.full((B,), i / num_steps, device=joints.device)

@@ -128,6 +128,12 @@ def test_sample_from_a_start_cloud_runs_only_the_steps_after_t0():
     start = torch.rand(1, 64, 3)
     g = torch.Generator().manual_seed(0)
     _, out = fm.sample(joints, parents, presence, mask, num_steps=10, start=start, t0=0.7, generator=g)
-    noise = torch.randn(1, 64, 3, generator=torch.Generator().manual_seed(0))
-    assert calls == [0.7, 0.8, 0.9] or np.allclose(calls, [0.7, 0.8, 0.9])
-    assert torch.allclose(out, 0.3 * noise / fm.model.data_scale + 0.7 * start, atol=1e-5)     # zero velocity keeps x_t0
+    s = fm.model.data_scale
+    noise = torch.randn(1, 64, 3, generator=torch.Generator().manual_seed(0))[0]
+    assert np.allclose(calls, [0.7, 0.8, 0.9])
+    # Zero velocity keeps x_t0, whose noise is the drawn noise reordered (paired with the start by OT, as in training)
+    used = ((out - 0.7 * start) * s / 0.3)[0]
+    rows = lambda x: sorted(map(tuple, x.round(decimals=4).tolist()))
+    assert rows(used) == rows(noise) and not torch.allclose(used, noise, atol=1e-4)
+    again = fm.sample(joints, parents, presence, mask, num_steps=10, start=start, t0=0.7, generator=torch.Generator().manual_seed(0))[1]
+    assert torch.equal(out, again)                                  # a fixed draw gives the same creature
