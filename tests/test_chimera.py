@@ -473,3 +473,59 @@ def test_geometric_head_is_a_central_chain():
                       np.zeros(16, bool))                   # a front limb raised higher and further forward than the head
     chains = split_chains(raised.parents)
     assert nodes_of(chains)[head_chain(raised, chains)] == (2, 3)
+
+
+def test_sides_are_taken_from_the_root_plane():
+    shifted = dog()
+    shifted.joints[:, 2] += 0.3                              # a rig whose mid-plane is not z = 0
+    a, b = chain_features(dog(), split_chains(DOG_PARENTS)), chain_features(shifted, split_chains(DOG_PARENTS))
+    assert np.allclose([f["side"] for f in a], [f["side"] for f in b])
+    ca, cb, m = _match(dog(), shifted)
+    assert m == {i: i for i in range(len(ca))}
+
+
+def test_reroot_keeps_the_bones():
+    from data.axl.chimera import reroot
+    headfirst = reroot(dog(), 3)
+    assert headfirst.parents[3] == -1 and np.allclose(headfirst.joints, DOG_JOINTS)
+    bones = lambda p: {frozenset((k, int(q))) for k, q in enumerate(p) if q >= 0}
+    assert bones(headfirst.parents) == bones(DOG_PARENTS)
+    assert np.array_equal(reroot(headfirst, 0).parents, DOG_PARENTS)
+
+
+def test_fuse_pairs_the_head_of_a_rig_rooted_at_its_head():
+    from data.axl.chimera import reroot
+    headfirst = reroot(Skeleton(DOG_JOINTS.copy(), DOG_PARENTS.copy(), np.zeros(14, bool), DOG_REGIONS.copy()), 3)
+    bird_regions = np.array([TRUNK, TRUNK, TRUNK, HEAD, TAIL, HIND, HIND, HIND, HIND, 0, 0, 0, 0], np.int8)
+    named_bird = Skeleton(BIRD_JOINTS.copy(), BIRD_PARENTS.copy(), np.zeros(13, bool), bird_regions)
+    for a, b, head_a, head_b in ((headfirst, named_bird, 3, 3), (named_bird, headfirst, 3, 3)):
+        child = fuse(a, b, 0.5)
+        k = np.where(child.origin_a == head_a)[0]
+        assert len(k) == 1 and child.origin_b[k[0]] == head_b              # one head, both parents' heads in it
+        _ends_are_the_parents(a, b)
+
+
+# A winged creature with a long spine: root 0 (legs 3 -> 4, 5 -> 6), spine 1 -> 2 carrying wings 7 -> 8, 9 -> 10, and
+# the neck 11 -> head 12. Against INSECT2 with wings on its thorax, the wings meet only if the insect's thorax (a trunk
+# branch) hangs from the end of the other's spine, which the insect's shorter path leaves virtual
+WINGED_PARENTS = np.array([-1, 0, 1, 0, 3, 0, 5, 2, 7, 2, 9, 2, 11])
+WINGED_JOINTS = np.array([[0, 0, 0], [0.15, 0.03, 0], [0.3, 0.05, 0], [0, -0.5, 0.15], [0, -1, 0.15], [0, -0.5, -0.15],
+                          [0, -1, -0.15], [0.3, 0.1, 0.2], [0.3, 0.2, 0.6], [0.3, 0.1, -0.2], [0.3, 0.2, -0.6],
+                          [0.45, 0.2, 0], [0.55, 0.3, 0]], float)
+
+
+def _winged_insect():
+    parents = np.append(INSECT2_PARENTS, [2, 13, 2, 15])
+    joints = np.concatenate([INSECT2_JOINTS, [[0.1, 0.05, 0.2], [0.1, 0.15, 0.6], [0.1, 0.05, -0.2], [0.1, 0.15, -0.6]]])
+    return Skeleton(joints, parents, np.zeros(17, bool))
+
+
+def test_match_hangs_a_trunk_branch_from_the_other_parents_virtual_spine():
+    a, b = _winged_insect(), Skeleton(WINGED_JOINTS.copy(), WINGED_PARENTS.copy(), np.zeros(13, bool))
+    for x, y, wings_x, wings_y in ((a, b, ((13, 14), (15, 16)), ((7, 8), (9, 10))),
+                                   (b, a, ((7, 8), (9, 10)), ((13, 14), (15, 16)))):
+        cx, cy, m = _match(x, y)
+        pairs = {nodes_of(cx)[i]: nodes_of(cy)[j] for i, j in m.items()}
+        assert [pairs.get(w) for w in wings_x] == list(wings_y)
+        _ends_are_the_parents(x, y)
+        _bones_are_the_parents(x, y)
