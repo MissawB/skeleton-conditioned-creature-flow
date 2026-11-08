@@ -349,13 +349,18 @@ def _limb_features(skel: Skeleton, chains: list, top: int, at: np.ndarray, axis:
 
 def _limb_cost(fa: dict, fb: dict) -> float:
     """CharacterMixer's ingredients on whole limbs (where they hang along the body, their direction from the attach,
-    their reach), plus the ground and the named regions; sides and appendages never cross, nor clashing regions."""
+    their reach), plus the ground and the named regions; sides and appendages never cross, nor clashing regions, nor,
+    when the names do not tell, a central limb (a tail, a jaw) with one clearly on a side (a leg, a wing)."""
     if fa["appendage"] != fb["appendage"] or \
             (abs(fa["side"]) > SIDE_EPS and abs(fb["side"]) > SIDE_EPS and fa["side"] * fb["side"] < 0):
         return BIG
     region = 0.0
     ra, rb = fa["region"], fb["region"]
-    if ra != UNKNOWN and rb != UNKNOWN:
+    if ra == UNKNOWN or rb == UNKNOWN:
+        sides = sorted((abs(fa["side"]), abs(fb["side"])))
+        if sides[0] <= SIDE_EPS and sides[1] > 2 * SIDE_EPS:
+            return BIG
+    else:
         if ra == rb:
             region = -REGION_BONUS
         elif {ra, rb} <= {FRONT, HIND, LIMB}:

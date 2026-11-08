@@ -616,3 +616,12 @@ def test_match_hangs_a_thorax_after_each_spine_chain_its_legs_meet():
         _bones_are_the_parents(x, y)
         child = fuse(x, y, 0.5)
         assert len(np.where((child.origin_b if flip else child.origin_a) == 2)[0]) == 2       # two hung copies only
+
+
+def test_limb_cost_keeps_an_unnamed_central_limb_off_the_side_ones():
+    from data.axl.chimera import BIG, _limb_cost
+    limb = lambda side, region=0: {"s": 0.0, "rank": None, "direction": np.array([0.0, -1.0, 0.0]), "reach": 1.0,
+                                   "ground": False, "side": side, "appendage": False, "region": region}
+    assert _limb_cost(limb(0.0), limb(0.3)) == BIG                       # a tail never with a leg when unnamed
+    assert _limb_cost(limb(0.0), limb(0.02)) < BIG                       # two central limbs pair
+    assert _limb_cost(limb(0.0, FRONT), limb(0.3, FRONT)) < BIG          # the names tell: a front leg measured central
