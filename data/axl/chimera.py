@@ -50,15 +50,16 @@ def _children(parents: np.ndarray) -> list:
     return children
 
 
-def split_chains(parents: np.ndarray) -> list:
-    """Chains cut at the joints with 0 or several children, root chain first, then breadth first."""
+def split_chains(parents: np.ndarray, cuts=()) -> list:
+    """Chains cut at the joints with 0 or several children, and after the joints in cuts; root chain first, then
+    breadth first."""
     children = _children(parents)
     root = int(np.where(parents == -1)[0][0])
     chains, queue = [], [(root, -1)]
     while queue:
         start, parent_chain = queue.pop(0)
         nodes = [start]
-        while len(children[nodes[-1]]) == 1:
+        while len(children[nodes[-1]]) == 1 and nodes[-1] not in cuts:
             nodes.append(children[nodes[-1]][0])
         chains.append(Chain(np.array(nodes), int(parents[start]), parent_chain))
         queue.extend((c, len(chains) - 1) for c in children[nodes[-1]])
@@ -186,6 +187,47 @@ def body_rooted(skel: Skeleton) -> Skeleton:
         return skel
     root = int(pool[np.argmax(dist[pool])])
     return skel if root == head else reroot(skel, root)
+
+
+def _head_joint(skel: Skeleton, chains: list, feats: list = None) -> int:
+    """The shallowest joint the rig names like a head, else the first joint of the head chain."""
+    if skel.region is not None and (skel.region == HEAD).any():
+        named = np.where(skel.region == HEAD)[0]
+        return int(named[np.argmin(_depths(skel.parents)[named])])
+    return int(chains[head_chain(skel, chains, feats)].nodes[0])
+
+
+def cut_paths(a: Skeleton, ca: list, b: Skeleton, cb: list) -> tuple:
+    """
+    (ca, cb) with a body path of one chain cut where the other parent's path splits: align_paths pairs chains, and a
+    single chain from the rear to the head (a worm, a rig drawn as one line) could only pair with the other's root chain,
+    leaving the other's head apart. Each chain end of the other path but the head's is mapped to the nearest joint along
+    the body (attach_positions) among the joints above the head joint, and the chain is cut after it (a shock graph's
+    merge edit undone, CharacterMixer's 1-n pair). Other paths are returned as they are.
+    """
+    out = [ca, cb]
+    for side, (x, cx, y, cy) in enumerate(((a, ca, b, cb), (b, cb, a, ca))):
+        path_x, path_y = body_path(cx, head_chain(x, cx)), body_path(cy, head_chain(y, cy))
+        if len(path_x) != 1 or len(path_y) < 2:
+            continue
+        nodes = [int(j) for j in cx[path_x[0]].nodes]
+        head = _head_joint(x, cx)
+        candidates = nodes[:nodes.index(head)] if head in nodes else []
+        if not candidates:
+            continue
+        at_x, at_y = attach_positions(x, cx), attach_positions(y, cy)
+        at_c = at_x[candidates]
+        cuts = {candidates[int(np.argmin(np.abs(at_c - at_y[cy[k].nodes[-1]])))] for k in path_y[:-1]}
+        out[side] = split_chains(x.parents, cuts)
+    return out[0], out[1]
+
+
+def fusion_chains(a: Skeleton, b: Skeleton) -> tuple:
+    """(a, ca, b, cb): both rigs rooted at their body (body_rooted) and cut into chains as the fusion pairs them
+    (split_chains, cut_paths)."""
+    a, b = body_rooted(a), body_rooted(b)
+    ca, cb = cut_paths(a, split_chains(a.parents), b, split_chains(b.parents))
+    return a, ca, b, cb
 
 
 def body_path(chains: list, head: int) -> list:
@@ -601,10 +643,10 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p, relativ
     attach, as CharacterMixer's virtual bones. Unmatched chains with their subtrees: shrunk towards their attach as in
     training (attach + p (joint - attach)), with presence p = presence_curve(weight of their parent), the weight taken
     against the larger of the two (relative_size, the default: the dominant parent's parts stay whole). The topology
-    depends only on A and B. A rig rooted at its named head is first rerooted at its body (body_rooted): same bones.
+    depends only on A and B. A rig rooted at its named head is first rerooted at its body (body_rooted): same bones; a
+    body path of one chain is cut where the other's splits (cut_paths), so Child.matched refers to fusion_chains.
     """
-    a, b = body_rooted(a), body_rooted(b)
-    ca, cb = split_chains(a.parents), split_chains(b.parents)
+    a, ca, b, cb = fusion_chains(a, b)
     matched, hang_a, hang_b = match_skeletons(a, ca, b, cb)
     virtual_a, virtual_b = _virtual(ca, set(matched)), _virtual(cb, set(matched.values()))
     # A virtual trunk branch hung from the end of a virtual chain of the other parent (match_skeletons): the chains it

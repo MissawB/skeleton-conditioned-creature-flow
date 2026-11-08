@@ -529,3 +529,28 @@ def test_match_hangs_a_trunk_branch_from_the_other_parents_virtual_spine():
         assert [pairs.get(w) for w in wings_x] == list(wings_y)
         _ends_are_the_parents(x, y)
         _bones_are_the_parents(x, y)
+
+
+def test_split_chains_cuts_where_asked():
+    chains = split_chains(np.array([-1, 0, 1, 2]), cuts={1})
+    assert nodes_of(chains) == [(0, 1), (2, 3)]
+    assert chains[1].attach == 1 and chains[1].parent == 0
+    assert nodes_of(split_chains(np.array([-1, 0, 1, 2]), cuts={3})) == [(0, 1, 2, 3)]   # a chain end is already cut
+
+
+# A worm rigged as one chain from its tail 0 to its head 4, against the dog: its single chain is cut where the dog's
+# spine splits, so the heads pair
+WORM_JOINTS = np.array([[-0.6, 0, 0], [-0.3, 0, 0], [0, 0.05, 0], [0.4, 0.1, 0], [0.8, 0.3, 0], [0.9, 0.35, 0]], float)
+WORM_REGIONS = np.array([TAIL, TRUNK, TRUNK, TRUNK, HEAD, HEAD], np.int8)
+
+
+def test_fuse_pairs_the_head_of_a_single_chain_rig():
+    worm = Skeleton(WORM_JOINTS.copy(), np.arange(-1, 5), np.zeros(6, bool), WORM_REGIONS.copy())
+    named_dog = Skeleton(DOG_JOINTS.copy(), DOG_PARENTS.copy(), np.zeros(14, bool), DOG_REGIONS.copy())
+    for a, b in ((worm, named_dog), (named_dog, worm)):
+        child = fuse(a, b, 0.5)
+        both = (child.origin_a >= 0) & (child.origin_b >= 0)
+        heads = both & (a.region[np.maximum(child.origin_a, 0)] == HEAD) & (b.region[np.maximum(child.origin_b, 0)] == HEAD)
+        assert heads.any(), (child.origin_a, child.origin_b)                # one joint holds a head joint of each parent
+        _ends_are_the_parents(a, b)
+        _bones_are_the_parents(a, b)
