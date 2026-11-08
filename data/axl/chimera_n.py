@@ -5,10 +5,12 @@ parent, its position in that parent and how the parent takes part in it (member,
 depends only on the ordered list of parents, never on the weights. Pure numpy and scipy.
 """
 from dataclasses import dataclass
+from typing import Optional
 
 import numpy as np
 
-from data.axl.chimera import ABSENT, CARRIER, MEMBER, SIDE_EPS, Skeleton, _children, chain_features, fuse, split_chains
+from data.axl.chimera import (ABSENT, CARRIER, MEMBER, SIDE_EPS, Skeleton, _children, chain_features, fuse, head_chain,
+                              split_chains)
 
 DOSE = 0.8            # default dose of chance: spread of the per-part weights around the global ones
 MIRROR_EPS = 0.1      # two parts are mirror images when one's centre, flipped in z, is this close to the other's
@@ -22,15 +24,17 @@ class Union:
     pos: np.ndarray           # (N, K, 3) position of each joint in each parent
     role: np.ndarray          # (N, K) int8 ABSENT / MEMBER / CARRIER
     origin: np.ndarray        # (N, K) joint of the parent standing exactly here, or -1
+    region: Optional[np.ndarray] = None   # (K,) int8 named region of each joint (data.axl.regions), None if none named
 
 
 def union_skeleton(parents: list) -> Union:
     first = parents[0]
     k = len(first.parents)
     u = Union(first.parents.copy(), first.joints.astype(np.float64), first.appendage.copy(),
-              first.joints[None].astype(np.float64), np.full((1, k), MEMBER, np.int8), np.arange(k)[None])
+              first.joints[None].astype(np.float64), np.full((1, k), MEMBER, np.int8), np.arange(k)[None],
+              None if first.region is None else first.region.copy())
     for i, skel in enumerate(parents[1:], start=2):
-        child = fuse(Skeleton(u.reference, u.parents, u.appendage), skel, (i - 1) / i, presence_curve=lambda p: 1.0)
+        child = fuse(Skeleton(u.reference, u.parents, u.appendage, u.region), skel, (i - 1) / i, presence_curve=lambda p: 1.0)
         n, k = len(u.pos), len(child.parents)
         pos, role = np.zeros((n + 1, k, 3)), np.full((n + 1, k), ABSENT, np.int8)
         origin, appendage = np.full((n + 1, k), -1, np.int64), np.zeros(k, bool)
@@ -54,21 +58,21 @@ def union_skeleton(parents: list) -> Union:
                 if child.role_b[j] == MEMBER:
                     appendage[j] |= skel.appendage[s1]
             role[n, j], origin[n, j] = child.role_b[j], child.origin_b[j]
-        u = Union(child.parents, child.joints, appendage, pos, role, origin)
+        u = Union(child.parents, child.joints, appendage, pos, role, origin, child.region)
     return u
 
 
 def parts_of(u: Union) -> tuple:
     """
     Part id of each joint, and each part's mirror part (itself if none). The body is the path of chains from the root to
-    the head (the end, off the ground and not an appendage, with the largest x + y); the head part is everything hanging
-    from the path's last chain; every other subtree hanging from the path is a part of its own.
+    the head (data.axl.chimera.head_chain: the named head, else the end, off the ground and not an appendage, with the
+    largest x + y); the head part is everything hanging from the path's last chain; every other subtree hanging from the
+    path is a part of its own.
     """
-    skel = Skeleton(u.reference, u.parents, u.appendage)
+    skel = Skeleton(u.reference, u.parents, u.appendage, u.region)
     chains = split_chains(u.parents)
     feats = chain_features(skel, chains)
-    candidates = [k for k, f in enumerate(feats) if not f["ground"] and not f["appendage"]]
-    head = max(candidates, key=lambda k: feats[k]["end"][0] + feats[k]["end"][1]) if candidates else 0
+    head = head_chain(skel, chains, feats)
     # Ears, horns or a jaw often rise above the head joint: a leaf whose siblings include another leaf off the ground
     # belongs to the head, which is then the chain they hang from
     kids = [[k for k, ch in enumerate(chains) if ch.parent == c] for c in range(len(chains))]

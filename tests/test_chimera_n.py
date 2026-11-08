@@ -72,8 +72,10 @@ def test_fuse_n_parent_at_zero_is_invisible():
     for k3 in np.where(three.origin[0] >= 0)[0]:
         k2 = np.where(two.origin[0] == three.origin[0][k3])[0][0]
         assert np.allclose(three.joints[k3], two.joints[k2], atol=1e-6)
-    chance = fuse_n([dog(), bird(), insect()], [0.5, 0.5, 0], dose=0.8, seed=3)
-    u = union_skeleton([dog(), bird(), insect()])
+    horned = _dog_with([2, 14], np.array([[0.65, 0.45, 0], [0.55, 0.5, 0]]))
+    horned.appendage[14:] = True                           # an appendage bone none of the others has
+    chance = fuse_n([dog(), bird(), horned], [0.5, 0.5, 0], dose=0.8, seed=3)
+    u = union_skeleton([dog(), bird(), horned])
     only_third = (u.role[2] != 0) & (u.role[0] == 0) & (u.role[1] == 0)
     assert only_third.any() and (chance.presence[only_third] == 0).all()
 
@@ -172,3 +174,25 @@ def test_fuse_n_relative_size_keeps_the_heaviest_parents_parts_whole():
     assert np.allclose(fuse_n(skels, [0.5, 0.25, 0.25], dose=0).presence[only_dog], 1.0)    # the default
     bird_wings = np.isin(u.origin[1], [9, 10, 11, 12])
     assert np.allclose(child.presence[bird_wings], 1.0)     # wings of bird and insect: 0.25 + 0.25 against the 0.5 maximum
+
+
+def test_union_skeleton_keeps_the_named_regions():
+    from tests.test_chimera import DOG_REGIONS, HUMAN_JOINTS, HUMAN_PARENTS, HUMAN_REGIONS
+    named_dog = Skeleton(DOG_JOINTS.copy(), DOG_PARENTS.copy(), np.zeros(14, bool), DOG_REGIONS.copy())
+    human = Skeleton(HUMAN_JOINTS.copy(), HUMAN_PARENTS.copy(), np.zeros(11, bool), HUMAN_REGIONS.copy())
+    u = union_skeleton([named_dog, human, named_dog])
+    for i, regions in enumerate((DOG_REGIONS, HUMAN_REGIONS, DOG_REGIONS)):
+        here = u.origin[i] >= 0
+        first = here & (u.origin[:i] < 0).all(0) if i else here
+        assert (u.region[first] == regions[u.origin[i][first]]).all()
+    assert union_skeleton([dog(), dog()]).region is None
+
+
+def test_parts_of_finds_a_named_head():
+    from data.axl.regions import HEAD
+    from tests.test_chimera import DOG_REGIONS
+    regions = DOG_REGIONS.copy()
+    regions[3], regions[5] = 1, HEAD                      # the rig names the tail end as the head
+    named = Skeleton(DOG_JOINTS.copy(), DOG_PARENTS.copy(), np.zeros(14, bool), regions)
+    part, _ = parts_of(union_skeleton([named]))
+    assert part[5] == part[0] and part[3] != part[0]      # the "head" chain is on the body path, the old one hangs off it

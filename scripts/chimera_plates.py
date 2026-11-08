@@ -18,12 +18,16 @@ _device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def skeleton_of(ds, i: int):
-    """Rest-pose extended rig of creature i, its appendage bones being the annex joints after the original ones."""
+    """Rest-pose extended rig of creature i, its appendage bones being the annex joints after the original ones, each
+    joint with the body region its name gives (data.axl.regions)."""
     from data.axl.chimera import Skeleton
+    from data.axl.regions import name_regions
     from scripts.measure_presence import ds_original_joints
     raw = ds.deformed(i, np.random.default_rng(0), augment=False)
     joints = raw["joints"].astype(np.float64)
-    return Skeleton(joints, raw["parents"].astype(np.int64), np.arange(len(joints)) >= ds_original_joints(ds, i))
+    original = ds_original_joints(ds, i)
+    return Skeleton(joints, raw["parents"].astype(np.int64), np.arange(len(joints)) >= original,
+                    name_regions(ds.joint_names(i)[:original], len(joints)))
 
 
 def faded_cloud(ds, i: int, presence: np.ndarray, num_points: int, rng) -> np.ndarray:
