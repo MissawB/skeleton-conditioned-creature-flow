@@ -24,7 +24,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from data.axl import chimera as C  # noqa: E402
 from data.axl.dataset import AXLDataset  # noqa: E402
-from data.axl.regions import FRONT, HEAD, HIND, LIMB, TAIL, TRUNK, UNKNOWN, WING  # noqa: E402
+from data.axl.regions import FRONT, HEAD, HIND, LIMB, TAIL, WING  # noqa: E402
 from scripts.chimera_plates import skeleton_of  # noqa: E402
 
 REGIONS = {HEAD: "head", TAIL: "tail", WING: "wing", FRONT: "front", HIND: "hind"}
@@ -32,21 +32,19 @@ LEGS = (FRONT, HIND, LIMB)
 
 
 def named_limbs(skel: C.Skeleton, chains: list) -> dict:
-    """Chain -> named region of each limb hanging from the named body (path to the named head and trunk branches), the
-    head chain counting as the head; head accessories (ears, jaw) hanging from it are not heads."""
+    """Chain -> named region (data.axl.chimera.limb_region) of each limb hanging from the named body (path to the named
+    head and trunk branches), the head chain counting as the head; head accessories (ears, jaw) hanging from it are not
+    heads."""
     feats = C.chain_features(skel, chains)
     head = C.head_chain(skel, chains, feats)
     body = set(C.body_path(chains, head))
     body |= set(C._trunk_branches(skel, chains, feats, body))
-    kids = C._children(skel.parents)
     out = {head: HEAD}
     for k, c in enumerate(chains):
         if c.parent in body and k not in body:
-            named = [int(r) for r in skel.region[C._subtree(kids, int(c.nodes[0]))] if r not in (UNKNOWN, TRUNK)]
-            if named:
-                r = max(set(named), key=named.count)
-                if r in REGIONS and not (r == HEAD and c.parent == head):
-                    out[k] = r
+            r = C.limb_region(skel, chains, k)
+            if r in REGIONS and not (r == HEAD and c.parent == head):
+                out[k] = r
     return out
 
 

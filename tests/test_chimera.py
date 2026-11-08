@@ -554,3 +554,65 @@ def test_fuse_pairs_the_head_of_a_single_chain_rig():
         assert heads.any(), (child.origin_a, child.origin_b)                # one joint holds a head joint of each parent
         _ends_are_the_parents(a, b)
         _bones_are_the_parents(a, b)
+
+
+def test_match_pairs_a_thorax_s_legs_with_both_the_front_and_the_hind_legs():
+    # INSECT2's thorax (a trunk branch off its root) carries all four legs; the dog hangs its hind legs from its root and
+    # its front legs from its spine, which the insect's shorter path leaves virtual. The thorax keeps its own place
+    # (under the dog's root, with the hind legs) and a copy hung after the dog's spine (with the front legs)
+    a = Skeleton(INSECT2_JOINTS.copy(), INSECT2_PARENTS.copy(), np.zeros(13, bool))
+    for x, y, flip in ((a, dog(), False), (dog(), a, True)):
+        cx, cy, m = _match(x, y)
+        pairs = {nodes_of(cx)[i]: nodes_of(cy)[j] for i, j in m.items()}
+        if flip:
+            pairs = {v: k for k, v in pairs.items()}
+        assert pairs.get((3, 4)) == (6, 7) and pairs.get((5, 6)) == (8, 9), pairs     # front legs <-> front legs
+        assert pairs.get((7, 8)) == (10, 11) and pairs.get((9, 10)) == (12, 13), pairs  # back legs <-> hind legs
+        _ends_are_the_parents(x, y)
+        _bones_are_the_parents(x, y)
+        child = fuse(x, y, 0.5)
+        thorax = np.where((child.origin_a if not flip else child.origin_b) == 2)[0]
+        assert len(thorax) == 2                                                        # the thorax stands twice
+
+
+def test_limb_region_is_named_by_its_top_chain():
+    # The dog's left hind foot carries three toes its rig names like fingers (an arm's words, FRONT): the leg stays HIND
+    from data.axl.chimera import limb_region
+    parents = np.append(DOG_PARENTS, [11, 11, 11])
+    joints = np.concatenate([DOG_JOINTS, [[0.05, -1, 0.15], [0.05, -1, 0.2], [0.05, -1, 0.25]]])
+    regions = np.append(DOG_REGIONS, [FRONT, FRONT, FRONT, FRONT][:3]).astype(np.int8)
+    regions[11] = HIND
+    toed = Skeleton(joints, parents, np.zeros(17, bool), regions)
+    chains = split_chains(parents)
+    assert limb_region(toed, chains, _chain_of(chains, 10)) == HIND
+    unnamed_top = toed.region.copy()
+    unnamed_top[[10, 11]] = 0
+    assert limb_region(replace_region(toed, unnamed_top), chains, _chain_of(chains, 10)) == FRONT   # else the subtree's
+
+
+def replace_region(skel, region):
+    return Skeleton(skel.joints, skel.parents, skel.appendage, region)
+
+
+# A long creature: root 0 (a tail 4), spine 1 carrying the hind legs 5 -> 6, 7 -> 8, spine 2 carrying the front legs
+# 9 -> 10, 11 -> 12, head 3. Against INSECT2, both spine chains are virtual and its root carries nothing: the insect's
+# thorax hangs twice, after each spine chain, and not in its own place
+LONG_PARENTS = np.array([-1, 0, 1, 2, 0, 1, 5, 1, 7, 2, 9, 2, 11])
+LONG_JOINTS = np.array([[0, 0, 0], [0.2, 0.02, 0], [0.45, 0.05, 0], [0.65, 0.25, 0], [-0.3, 0, 0],
+                        [0.2, -0.5, 0.15], [0.2, -1, 0.15], [0.2, -0.5, -0.15], [0.2, -1, -0.15],
+                        [0.45, -0.5, 0.15], [0.45, -1, 0.15], [0.45, -0.5, -0.15], [0.45, -1, -0.15]], float)
+
+
+def test_match_hangs_a_thorax_after_each_spine_chain_its_legs_meet():
+    a = Skeleton(INSECT2_JOINTS.copy(), INSECT2_PARENTS.copy(), np.zeros(13, bool))
+    b = Skeleton(LONG_JOINTS.copy(), LONG_PARENTS.copy(), np.zeros(13, bool))
+    for x, y, flip in ((a, b, False), (b, a, True)):
+        cx, cy, m = _match(x, y)
+        pairs = {nodes_of(cx)[i]: nodes_of(cy)[j] for i, j in m.items()}
+        if flip:
+            pairs = {v: k for k, v in pairs.items()}
+        assert [pairs.get(leg) for leg in ((3, 4), (5, 6), (7, 8), (9, 10))] == [(9, 10), (11, 12), (5, 6), (7, 8)], pairs
+        _ends_are_the_parents(x, y)
+        _bones_are_the_parents(x, y)
+        child = fuse(x, y, 0.5)
+        assert len(np.where((child.origin_b if flip else child.origin_a) == 2)[0]) == 2       # two hung copies only

@@ -24,6 +24,8 @@ LIMB_UNMATCHED = 1.0  # cost of leaving a limb unmatched, against the limb cost 
 REGION_BONUS = 1.5    # both rigs name the same region for the two limbs (arms and front legs pair despite their pose)
 FRONT_HIND = 0.5      # one rig names a front limb, the other a hind one
 PATH_CARRY = 0.5      # pairing a body path chain that carries limbs with one that carries none
+UPRIGHT = 0.5         # a body whose axis has less than this share horizontal stands upright: its feet are not ranked
+RANK_SPREAD = 0.1     # ground limbs whose feet spread less than this along the body are not ranked (_rank_feet)
 PATH_REGION = 0.25    # both body path chains carry limbs of a same named region
 
 
@@ -303,21 +305,36 @@ def _subtree(children: list, root: int) -> list:
     return out
 
 
-def _limb_features(skel: Skeleton, chains: list, top: int, s_attach: float) -> dict:
-    """A limb is a chain hanging from the body with all it carries: where it hangs along the body, the direction
-    of its joints seen from its attach, its reach, whether it touches the ground, its side, its named region."""
+def limb_region(skel: Skeleton, chains: list, top: int) -> int:
+    """Region a limb's names give: the most frequent among the joints of its top chain, else among all its joints
+    (UNKNOWN and TRUNK aside). The top chain first, so a hind leg whose toes the rig names like fingers stays a leg."""
+    if skel.region is None:
+        return UNKNOWN
+    for joints in (chains[top].nodes, _subtree(_children(skel.parents), int(chains[top].nodes[0]))):
+        named = [int(r) for r in skel.region[joints] if r not in (UNKNOWN, TRUNK)]
+        if named:
+            return max(set(named), key=named.count)
+    return UNKNOWN
+
+
+def _limb_features(skel: Skeleton, chains: list, top: int, at: np.ndarray, axis: tuple) -> dict:
+    """A limb is a chain hanging from the body with all it carries: where it hangs along the body (at, from
+    attach_positions), where its farthest joint (its foot) stands along the body's horizontal direction (axis, from
+    body_axis; None for an upright body), the direction of its joints seen from its attach, its reach, whether it
+    touches the ground, its side, its named region."""
     c = chains[top]
     joints = _subtree(_children(skel.parents), int(c.nodes[0]))
     rel = skel.joints[joints] - skel.joints[c.attach]
+    foot = joints[int(np.argmax(np.linalg.norm(rel, axis=1)))]
     mean = rel.mean(0)
     norm = np.linalg.norm(mean)
     y_min, y_max = skel.joints[:, 1].min(), skel.joints[:, 1].max()
-    region = UNKNOWN
-    if skel.region is not None:
-        named = [int(r) for r in skel.region[joints] if r not in (UNKNOWN, TRUNK)]
-        if named:
-            region = max(set(named), key=named.count)
-    return {"s": float(s_attach), "direction": mean / norm if norm > 1e-9 else np.zeros(3),
+    region = limb_region(skel, chains, top)
+    rear, along = axis
+    flat = along * np.array([1.0, 0.0, 1.0])
+    level = float(flat @ flat) > 1e-12 and float(flat @ flat) >= (UPRIGHT * np.linalg.norm(along)) ** 2
+    stand = float((skel.joints[foot] - rear) * np.array([1.0, 0.0, 1.0]) @ flat / (flat @ flat)) if level else None
+    return {"s": float(at[c.attach]), "foot": stand, "rank": None, "direction": mean / norm if norm > 1e-9 else np.zeros(3),
             "reach": max(float(np.linalg.norm(rel, axis=1).max()), 1e-3),
             "ground": bool(skel.joints[joints, 1].min() < y_min + GROUND_FRAC * (y_max - y_min)),
             "side": float(skel.joints[joints, 2].mean() - skel.joints[skel.parents < 0, 2].mean()),
@@ -340,9 +357,26 @@ def _limb_cost(fa: dict, fb: dict) -> float:
             region = 0.0 if LIMB in (ra, rb) else FRONT_HIND
         else:
             return BIG
-    cost = (2 * abs(fa["s"] - fb["s"]) + (1 - float(fa["direction"] @ fb["direction"]))
+    along = abs(fa["s"] - fb["s"])
+    if fa["rank"] is not None and fb["rank"] is not None:
+        along = min(along, abs(fa["rank"] - fb["rank"]))
+    cost = (2 * along + (1 - float(fa["direction"] @ fb["direction"]))
             + 0.5 * abs(np.log(fa["reach"] / fb["reach"])) + float(fa["ground"] != fb["ground"]) + region)
     return max(cost, 0.0)
+
+
+def _rank_feet(feats: list) -> None:
+    """Set the rank of each ground limb's foot along the body among the rig's ground limbs, 0 the rearmost and 1 the
+    foremost: legs hung from one point (an insect's thorax) are told apart by where their feet stand, and pair with the
+    other's front or hind legs whatever the body proportions. Left None when the feet do not spread (RANK_SPREAD)."""
+    legs = [f for f in feats if f["ground"] and not f["appendage"] and f["foot"] is not None]
+    if len(legs) < 2:
+        return
+    lo, hi = min(f["foot"] for f in legs), max(f["foot"] for f in legs)
+    if hi - lo < RANK_SPREAD:
+        return
+    for f in legs:
+        f["rank"] = (f["foot"] - lo) / (hi - lo)
 
 
 def _assign(cost: np.ndarray, unmatched_a: list, unmatched_b: list) -> list:
@@ -362,8 +396,10 @@ def _meet(ca: list, cb: list, matched: dict, hang_a: dict = None, hang_b: dict =
     Whether a limb hanging from body chain pa of A and one hanging from body chain pb of B can be paired: the joint the
     fusion hangs the pair from must lead, through joints of the other parent only, to each parent's own attach. So both
     chains are matched together, or one is unmatched (a virtual chain once the pair is made) and the nearest matched
-    chain above it is the other's match. A virtual trunk branch hung from the end of a virtual chain of the other parent
-    (hang_a: chain of A -> chain of B, hang_b the other way) pairs its limbs with that chain's only.
+    chain above it is the other's match. A virtual trunk branch hung from the ends of virtual chains of the other parent
+    (hang_a: chain of A -> tuple of chains of B, hang_b the other way) stands in the child in its own place and once
+    after each of them, so its limbs pair with those chains' too (a thorax's front legs with the other's front legs, its
+    back legs with the other's hind legs).
     """
     inverse = {v: k for k, v in matched.items()}
     hang_a, hang_b = hang_a or {}, hang_b or {}
@@ -378,12 +414,12 @@ def _meet(ca: list, cb: list, matched: dict, hang_a: dict = None, hang_b: dict =
             if k in hang:
                 return hang[k]
             k = chains[k].parent
-        return None
+        return ()
 
     def meet(pa, pb):
         ha, hb = hung(ca, pa, matched, hang_a), hung(cb, pb, inverse, hang_b)
-        if ha is not None or hb is not None:
-            return (ha is None or ha == pb) and (hb is None or hb == pa) and (ha is None) != (hb is None)
+        if (pb in ha and not hb) or (pa in hb and not ha):
+            return True
         if pa in matched and pb in inverse:
             return matched[pa] == pb
         if pa in matched:
@@ -414,12 +450,9 @@ def _trunk_branches(skel: Skeleton, chains: list, feats: list, body: set) -> lis
     return found
 
 
-def attach_positions(skel: Skeleton, chains: list = None, feats: list = None) -> np.ndarray:
-    """
-    (J,) position of each joint along the body, in [0, 1]: its projection on the segment from the rear (the joint of
-    the body, path and trunk branches, farthest from the head) to the end of the head chain. Unlike the arc length of
-    the body path it does not depend on where the rig has its root (at the hips, the shoulders, mid-spine).
-    """
+def body_axis(skel: Skeleton, chains: list = None, feats: list = None) -> tuple:
+    """(rear, axis): the rear is the joint of the body (path and trunk branches) farthest from the end of the head
+    chain, the axis runs from it to that end."""
     chains = split_chains(skel.parents) if chains is None else chains
     feats = chain_features(skel, chains) if feats is None else feats
     path = body_path(chains, head_chain(skel, chains, feats))
@@ -427,7 +460,16 @@ def attach_positions(skel: Skeleton, chains: list = None, feats: list = None) ->
     head = skel.joints[chains[path[-1]].nodes[-1]]
     joints = np.concatenate([chains[c].nodes for c in body])
     rear = skel.joints[joints[np.argmax(np.linalg.norm(skel.joints[joints] - head, axis=1))]]
-    axis = head - rear
+    return rear, head - rear
+
+
+def attach_positions(skel: Skeleton, chains: list = None, feats: list = None) -> np.ndarray:
+    """
+    (J,) position of each joint along the body, in [0, 1]: its projection on the segment from the rear to the end of
+    the head chain (body_axis). Unlike the arc length of the body path it does not depend on where the rig has its root
+    (at the hips, the shoulders, mid-spine).
+    """
+    rear, axis = body_axis(skel, chains, feats)
     length = float(axis @ axis)
     if length < 1e-12:
         return np.zeros(len(skel.parents))
@@ -446,14 +488,16 @@ def match_skeletons(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost
     _path_cost, so a child has one head. 2. Trunk branches off the paths (_trunk_branches) are paired, then the limbs
     (chains hanging from the body, with their subtrees) are assigned whole by the Hungarian algorithm with an unmatched
     option, on _limb_cost, among the pairs whose attaches meet in the child (_meet). An unpaired trunk branch hanging from
-    a matched chain may instead hang from the end of a virtual path chain of the other parent below that chain's match
-    (an insect's thorax after the other's chest), when that lets cheaper limb pairs meet. 3. Below each pair of limbs,
-    the chains of both frontiers are assigned on the chain cost with unmatched_cost. An unmatched chain with no matched
+    a matched chain may also hang from the ends of virtual path chains of the other parent below that chain's match (an
+    insect's thorax after the other's chest), each kept when it lets cheaper limb pairs meet: the branch then stands once
+    more per hang, each limb hanging from the copy it meets its partner at (_meet). 3. Below each pair of limbs, the
+    chains of both frontiers are assigned on the chain cost with unmatched_cost. An unmatched chain with no matched
     descendant takes its whole subtree with it; one with a matched descendant stays in the child as a virtual chain.
     """
     fa, fb = chain_features(a, ca), chain_features(b, cb)
     path_a, path_b = body_path(ca, head_chain(a, ca, fa)), body_path(cb, head_chain(b, cb, fb))
     at_a, at_b = attach_positions(a, ca, fa), attach_positions(b, cb, fb)
+    axis_a, axis_b = body_axis(a, ca, fa), body_axis(b, cb, fb)
     matched = {path_a[i]: path_b[j] for i, j in align_paths(_path_cost(a, ca, path_a, at_a, b, cb, path_b, at_b))}
     trunk_a, trunk_b = _trunk_branches(a, ca, fa, set(path_a)), _trunk_branches(b, cb, fb, set(path_b))
     body_a, body_b = set(path_a) | set(trunk_a), set(path_b) | set(trunk_b)
@@ -462,8 +506,9 @@ def match_skeletons(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost
         """Hungarian assignment of whole limbs (or trunk branches) whose attaches meet in the child, and its total cost."""
         if not tops_a or not tops_b:
             return [], LIMB_UNMATCHED * (len(tops_a) + len(tops_b))
-        la = [_limb_features(a, ca, k, at_a[ca[k].attach]) for k in tops_a]
-        lb = [_limb_features(b, cb, k, at_b[cb[k].attach]) for k in tops_b]
+        la = [_limb_features(a, ca, k, at_a, axis_a) for k in tops_a]
+        lb = [_limb_features(b, cb, k, at_b, axis_b) for k in tops_b]
+        _rank_feet(la), _rank_feet(lb)
         meet = _meet(ca, cb, matched, hang_a, hang_b)
         cost = np.array([[_limb_cost(x, y) if meet(ca[ka].parent, cb[kb].parent) else BIG
                           for y, kb in zip(lb, tops_b)] for x, ka in zip(la, tops_a)])
@@ -478,23 +523,31 @@ def match_skeletons(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost
     hang_a, hang_b = {}, {}
     limbs, best = pair(tops_a, tops_b)
     inverse = {v: k for k, v in matched.items()}
-    # Hanging an unpaired trunk branch after a virtual path chain of the other parent, kept when the limbs pair cheaper
+    # Hanging an unpaired trunk branch after virtual path chains of the other parent, greedily, each hang kept when the
+    # limbs pair cheaper with it
     for own_trunk, own_chains, other_path, other_chains, own_hang, to_other, other_own in (
             (trunk_a, ca, path_b, cb, hang_a, matched, inverse), (trunk_b, cb, path_a, ca, hang_b, inverse, matched)):
         for t in own_trunk:
-            if t in to_other or own_chains[t].parent not in to_other:
+            # Only a trunk branch carrying no trunk branch: the limbs a copy carries are its own children
+            if t in to_other or own_chains[t].parent not in to_other or any(own_chains[q].parent == t for q in own_trunk):
                 continue
             target = to_other[own_chains[t].parent]
             gap = [v for v in other_path if v not in other_own and _nearest_matched(other_chains, v, other_own) == target]
-            choice = None
-            for v in gap:
-                own_hang[t] = v
-                found, total = pair(tops_a, tops_b, hang_a, hang_b)
-                if total < best - 1e-9:
-                    limbs, best, choice = found, total, v
-            own_hang.pop(t, None)
-            if choice is not None:
-                own_hang[t] = choice
+            chosen = ()
+            while True:
+                trials = []
+                for v in gap:
+                    if v not in chosen:
+                        own_hang[t] = tuple(x for x in gap if x in chosen or x == v)
+                        trials.append(pair(tops_a, tops_b, hang_a, hang_b) + (v,))
+                own_hang.pop(t, None)
+                found, total, v = min(trials, key=lambda x: x[1], default=(None, best, None))
+                if total >= best - 1e-9:
+                    break
+                limbs, best = found, total
+                chosen = tuple(x for x in gap if x in chosen or x == v)
+            if chosen:
+                own_hang[t] = chosen
     matched.update(limbs)
     kids_a = [[k for k, c in enumerate(ca) if c.parent == i] for i in range(len(ca))]
     kids_b = [[k for k, c in enumerate(cb) if c.parent == j] for j in range(len(cb))]
@@ -649,10 +702,30 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p, relativ
     a, ca, b, cb = fusion_chains(a, b)
     matched, hang_a, hang_b = match_skeletons(a, ca, b, cb)
     virtual_a, virtual_b = _virtual(ca, set(matched)), _virtual(cb, set(matched.values()))
-    # A virtual trunk branch hung from the end of a virtual chain of the other parent (match_skeletons): the chains it
-    # carries hang under it in the child, so the pairs made below it hang from its side
-    hang_a = {t: v for t, v in hang_a.items() if t in virtual_a and v in virtual_b}
-    hang_b = {t: v for t, v in hang_b.items() if t in virtual_b and v in virtual_a}
+    # Copies of a virtual trunk branch hung from the ends of virtual chains of the other parent (match_skeletons): each
+    # pair under it hangs from the copy its partner's chain asks for (hung_pair: (side, branch, hang chain)), the others
+    # from the branch's own place. Only the copies some pair uses are built; the first one (its own place if used) is
+    # the primary, which the branch's joints map to and its unpaired limbs hang from
+    hang_a = {t: tuple(v for v in vs if v in virtual_b) for t, vs in hang_a.items() if t in virtual_a}
+    hang_b = {t: tuple(v for v in vs if v in virtual_a) for t, vs in hang_b.items() if t in virtual_b}
+
+    def copy_of(x, y):
+        if ca[x].parent in hang_a and cb[y].parent in hang_a[ca[x].parent]:
+            return "a", ca[x].parent, cb[y].parent
+        if cb[y].parent in hang_b and ca[x].parent in hang_b[cb[y].parent]:
+            return "b", cb[y].parent, ca[x].parent
+        return None
+    hung_pair = {x: copy_of(x, y) for x, y in matched.items()}
+
+    def copies(t, side):
+        used = {hung_pair[x][2] if hung_pair[x] and hung_pair[x][0] == side else None for x, y in matched.items()
+                if (ca[x].parent if side == "a" else cb[y].parent) == t}
+        return [None] * (None in used) + [v for v in (hang_a if side == "a" else hang_b)[t] if v in used]
+    copies_a = {t: copies(t, "a") for t in hang_a}
+    copies_b = {t: copies(t, "b") for t in hang_b}
+    hang_a = {t: c for t, c in copies_a.items() if any(v is not None for v in c)}
+    hang_b = {t: c for t, c in copies_b.items() if any(v is not None for v in c)}
+    hung_end = {}                                  # (side, branch, hang chain) -> child joint ending that copy
     chain_a, chain_b = np.zeros(len(a.parents), np.int64), np.zeros(len(b.parents), np.int64)
     for k, c in enumerate(ca):
         chain_a[c.nodes] = k
@@ -689,16 +762,32 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p, relativ
         k0, k1, f = _at_index(params, t)
         return int(ids[k0]), int(ids[k1]), f
 
+    def copy_root(side, v):
+        """Child joint a copy hangs from: the end of the other parent's hang chain v, None while it is not built."""
+        return b2c.get(int(cb[v].nodes[-1])) if side == "a" else a2c.get(int(ca[v].nodes[-1]))
+
     def ready(kind, k):
         if kind == "m":
-            return ca[k].attach < 0 or (ca[k].attach in a2c and cb[matched[k]].attach in b2c)
-        if kind == "va":
-            return cb[hang_a[k]].nodes[-1] in b2c if k in hang_a else ca[k].attach in a2c
-        return ca[hang_b[k]].nodes[-1] in a2c if k in hang_b else cb[k].attach in b2c
+            if ca[k].attach < 0:
+                return True
+            if hung_pair[k] is not None and hung_pair[k] not in hung_end:
+                return False
+            return ca[k].attach in a2c and cb[matched[k]].attach in b2c
+        if kind in ("ha", "hb"):
+            return copy_root(k[0], k[2]) is not None
+        side = "a" if kind == "va" else "b"
+        hang, own = (hang_a, copies_a) if side == "a" else (hang_b, copies_b)
+        first = own[k][0] if k in hang else None
+        if first is None:
+            return ca[k].attach in a2c if side == "a" else cb[k].attach in b2c
+        return copy_root(side, first) is not None
 
-    # A chain is built once the joint it hangs from is in the child, in each parent it comes from
+    # A chain is built once the joint it hangs from is in the child, in each parent it comes from. A hung branch is
+    # built as its primary copy ("va", "vb") and once per other copy ("ha", "hb")
     pending = [("m", i) for i in sorted(matched)] + [("va", k) for k in sorted(virtual_a)] + \
-              [("vb", k) for k in sorted(virtual_b)]
+              [("vb", k) for k in sorted(virtual_b)] + \
+              [("ha", ("a", t, v)) for t, c in sorted(hang_a.items()) for v in c[1:]] + \
+              [("hb", ("b", t, v)) for t, c in sorted(hang_b.items()) for v in c[1:]]
     while pending:
         item = next((it for it in pending if ready(*it)), None)
         if item is None:
@@ -713,6 +802,8 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p, relativ
             # the limb, and it collapses on the other parent's attach at the other end
             if c.attach < 0:
                 parent = -1
+            elif hung_pair[k] is not None:
+                parent = hung_end[hung_pair[k]]
             elif under(ca, chain_a[c.attach], hang_a, virtual_a):
                 parent = a2c[c.attach]
             elif under(cb, chain_b[d.attach], hang_b, virtual_b) or chain_b[d.attach] in virtual_b:
@@ -727,18 +818,32 @@ def fuse(a: Skeleton, b: Skeleton, w: float, presence_curve=lambda p: p, relativ
                     a2c[ja] = parent
                 if jb >= 0:
                     b2c[jb] = parent
-        elif kind == "va":
-            parent = b2c[int(cb[hang_a[k]].nodes[-1])] if k in hang_a else a2c[ca[k].attach]
-            other = pos_b[parent]
-            for j in ca[k].nodes:
-                parent = a2c[int(j)] = add(a.joints[j], other, parent, 1.0, int(j), -1, MEMBER, CARRIER,
-                                           (int(j), int(j), 0.0), src_b[parent])
         else:
-            parent = a2c[int(ca[hang_b[k]].nodes[-1])] if k in hang_b else b2c[cb[k].attach]
-            other = pos_a[parent]
-            for j in cb[k].nodes:
-                parent = b2c[int(j)] = add(other, b.joints[j], parent, 1.0, -1, int(j), CARRIER, MEMBER,
-                                           src_a[parent], (int(j), int(j), 0.0))
+            primary = kind in ("va", "vb")
+            side = "a" if kind in ("va", "ha") else "b"
+            if primary:
+                hang, own = (hang_a, copies_a) if side == "a" else (hang_b, copies_b)
+                t, v = k, (own[k][0] if k in hang else None)
+            else:
+                _, t, v = k
+            if side == "a":
+                parent = copy_root("a", v) if v is not None else a2c[ca[t].attach]
+                other = pos_b[parent]
+                for j in ca[t].nodes:
+                    parent = add(a.joints[j], other, parent, 1.0, int(j), -1, MEMBER, CARRIER, (int(j), int(j), 0.0),
+                                 src_b[parent])
+                    if primary:
+                        a2c[int(j)] = parent
+            else:
+                parent = copy_root("b", v) if v is not None else b2c[cb[t].attach]
+                other = pos_a[parent]
+                for j in cb[t].nodes:
+                    parent = add(other, b.joints[j], parent, 1.0, -1, int(j), CARRIER, MEMBER, src_a[parent],
+                                 (int(j), int(j), 0.0))
+                    if primary:
+                        b2c[int(j)] = parent
+            if v is not None:
+                hung_end[(side, t, v)] = parent
     joints = [w * xa + (1 - w) * xb for xa, xb in zip(pos_a, pos_b)]
 
     def grow(x, parent, p, oa, ob, fa, fb):
