@@ -93,15 +93,23 @@ class CreatureFlowMatching:
     @torch.no_grad()
     def sample(self, joints: torch.Tensor, parents: torch.Tensor, presence: torch.Tensor, joint_mask: torch.Tensor,
                z: Optional[torch.Tensor] = None, num_points: int = 2048, num_steps: int = 10,
-               record_trajectory: bool = False, generator: Optional[torch.Generator] = None) -> Tuple[List[torch.Tensor], torch.Tensor]:
-        """Euler integration from noise to a cloud in data units; z None generates from the skeleton alone."""
+               record_trajectory: bool = False, generator: Optional[torch.Generator] = None,
+               start: Optional[torch.Tensor] = None, t0: float = 0.0) -> Tuple[List[torch.Tensor], torch.Tensor]:
+        """
+        Euler integration from noise to a cloud in data units; z None generates from the skeleton alone. With a start cloud
+        (B,N,3), integration begins at t0 from the noised start (1 - t0) noise + t0 start, as SDEdit: a draft regenerated.
+        """
         self.model.eval()
         s = self.model.data_scale
         joints = joints * s
         B = joints.shape[0]
-        x = torch.randn(B, num_points, 3, device=joints.device, generator=generator)
+        x = torch.randn(B, num_points if start is None else start.shape[1], 3, device=joints.device, generator=generator)
+        first = 0
+        if start is not None:
+            first = int(round(t0 * num_steps))
+            x = (1 - first / num_steps) * x + first / num_steps * start.to(joints.device) * s
         trajectory = [(x / s).cpu()] if record_trajectory else []
-        for i in range(num_steps):
+        for i in range(first, num_steps):
             t = torch.full((B,), i / num_steps, device=joints.device)
             x = x + self.model.dit(x, t, joints, parents, presence, joint_mask, z=z) / num_steps
             if record_trajectory:

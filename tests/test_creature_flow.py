@@ -117,3 +117,17 @@ def test_far_weight_raises_the_loss_share_of_far_points():
     pts = torch.rand(2, 64, 3) - 0.5
     b = _bone_batch(pts)
     assert not torch.allclose(_loss(_weighted_flow(0.0), b), _loss(_weighted_flow(3.0), b))
+
+
+def test_sample_from_a_start_cloud_runs_only_the_steps_after_t0():
+    fm = _flow()
+    calls = []
+    fm.model.dit.forward = lambda x, t, *a, **k: (calls.append(float(t[0])), torch.zeros_like(x))[1]
+    joints, parents = torch.tensor([[[0., 0, 0], [0., 0.5, 0]]]), torch.tensor([[-1, 0]])
+    presence, mask = torch.ones(1, 2), torch.ones(1, 2, dtype=torch.bool)
+    start = torch.rand(1, 64, 3)
+    g = torch.Generator().manual_seed(0)
+    _, out = fm.sample(joints, parents, presence, mask, num_steps=10, start=start, t0=0.7, generator=g)
+    noise = torch.randn(1, 64, 3, generator=torch.Generator().manual_seed(0))
+    assert calls == [0.7, 0.8, 0.9] or np.allclose(calls, [0.7, 0.8, 0.9])
+    assert torch.allclose(out, 0.3 * noise / fm.model.data_scale + 0.7 * start, atol=1e-5)     # zero velocity keeps x_t0
