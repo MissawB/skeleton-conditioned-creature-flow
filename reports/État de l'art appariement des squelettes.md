@@ -148,6 +148,52 @@ La littérature récente va plus loin : entre espèces différentes, elle raison
 
 Je propose donc l'option B, avec le coût de A à l'intérieur des régions. Je l'écrirais en commençant par des tests sur les couples de la planche : une tête, des pattes appariées. Je mesurerais ensuite sa précision contre les noms, puis je referais la planche SDEdit à t0 = 0,3.
 
+## 6. Résultats de l'option B (2026-11-08, commit 22adffd)
+
+**Ce qui a été fait.**
+
+- **Régions par les noms** : `data/axl/regions.py`. Les noms sont lus mot par mot, et non lettre par lettre : « forearm » n'est pas une oreille.
+- **Alignement des colonnes** : les deux chemins racine → tête sont toujours appariés, donc une seule tête. Le coût combine deux termes :
+  - la position des bouts de chaîne le long de l'axe du corps, mesurée de l'arrière vers la tête, et non le long du chemin (un long cou ne décale plus tout) ;
+  - le fait que les deux chaînes portent, ou non, des membres.
+- **Troncs en branche** : un thorax d'insecte ou un bassin à côté de la colonne compte comme corps. Ces troncs sont appariés entre eux d'abord.
+- **Appariement des membres entiers** : algorithme hongrois sur un coût à la CharacterMixer (accroche le long du corps, direction, portée, sol), avec un bonus quand les deux parents nomment la même région, et un interdit quand les régions s'opposent (queue contre patte, aile contre patte). Seuls les couples dont les accroches se rejoignent dans l'arbre de l'enfant sont candidats.
+- **En dessous de chaque paire de membres**, l'ancien appariement chaîne par chaîne s'applique (doigts, orteils).
+- **Tête géométrique**, quand rien n'est nommé : chaîne centrale de préférence. Elle est juste dans 87 % des cas au lieu de 78 % (347 animaux nommés).
+
+**Mesure : 300 couples tirés au hasard parmi les animaux du test qui nomment leur tête.**
+
+Part des membres que les deux parents nomment dans la même région, appariés ensemble :
+
+| Appariement | Têtes | Queues | Ailes | Membres avant | Membres arrière | Appariés entre régions différentes |
+|---|---|---|---|---|---|---|
+| Ancien (HEAD avant 22adffd) | 60/302 | 7/45 | 0/4 | 87/397 | 151/444 | 67/397 |
+| Nouveau, noms cachés | 105/302 | 21/45 | 0/4 | 177/397 | 299/444 | 192/860 |
+| **Nouveau, avec les noms** | **288/302** | **43/45** | **2/4** | **351/397** | **421/444** | **0/1125** |
+
+Sur 300 couples tirés dans tout le test (humanoïdes compris) : têtes 295/300, membres avant 546/559, membres arrière 543/563.
+
+**Limites traitées ensuite (commit suivant 22adffd).**
+
+1. **Racine nommée comme une tête.** Ces rigs sont ré-enracinés au bassin avant la fusion (`body_rooted`) : mêmes os, seul le sens de l'arbre change. Le nouveau point de racine est l'articulation centrale de branchement la plus éloignée de la tête.
+2. **Deux chaînes virtuelles face à face.** Un tronc en branche resté sans partenaire, le thorax d'un insecte par exemple, peut maintenant être accroché au bout de la colonne virtuelle de l'autre parent (montage en série). On ne garde cette accroche que si elle permet des paires de membres moins chères. La fusion la construit, et l'enfant redonne toujours exactement chaque parent aux poids 0 et 1.
+3. **Côtés gauche/droite pris par rapport au plan de la racine,** et non plus par rapport à z = 0 : certains rigs sont décalés.
+
+Mesure, sur les mêmes 300 couples d'animaux :
+
+| | Têtes | Queues | Ailes | Membres avant | Membres arrière |
+|---|---|---|---|---|---|
+| Avec les noms | 292/302 | 43/45 | 4/4 | 356/397 | 421/447 |
+| Noms cachés | 154/302 (au lieu de 105) | 21/45 | 4/4 | 212/397 | 310/447 |
+
+Toujours aucun membre apparié entre régions différentes. Sur 300 couples de tout le test : têtes 295/300, membres avant 547/559, membres arrière 551/563.
+
+**Ce qui reste.**
+
+- **10 têtes sur 302** : des rigs dégénérés de 3 à 7 articulations (une seule chaîne de la base à la tête), ou une araignée dont la « Head » porte les huit pattes (c'est son céphalothorax, et le garder comme racine est juste).
+- **Pattes portées par un même thorax** : dans un arbre, elles pendent d'un seul point. Elles s'apparient soit aux pattes avant, soit aux pattes arrière de l'autre parent, pas aux deux à la fois.
+- **Sans noms**, la tête n'est retrouvée qu'une fois sur deux chez les animaux. Les créatures mal orientées (tête vers −x ou vers le bas) trompent la règle « le plus en avant et en haut ».
+
 ## Sources
 
 - CharacterMixer: Rig-Aware Interpolation of 3D Characters (Zhan, Fu, Ritchie, Eurographics 2024) — [arXiv 2402.15580](https://arxiv.org/abs/2402.15580), [HTML](https://arxiv.org/html/2402.15580)
