@@ -147,6 +147,49 @@ Le mécanisme : le thorax de l'insecte s'apparie à la poitrine du quadrupède. 
 - **Pas D ni E maintenant.** Ils coûtent beaucoup pour un petit gain, et D introduit le défaut même qu'on veut corriger.
 - **Hors sujet ici :** les couples éloignés qui restent des assemblages à 50/50 sur la planche. Ça relève de la fusion des formes (SDEdit, rapport de fusion directe), pas de l'appariement.
 
+## 6. Résultats des options F, A et B (2026-11-08, commits 29883da et 5d3ca57)
+
+**Ce qui a été fait.**
+
+- **F, la mesure** : `scripts/eval_matching.py`. Elle apparie les couples exactement comme la fusion (`fusion_chains`), avec ou sans les noms, et compte les enfants à **une seule tête**.
+- **A, la découpe** : une colonne d'une seule chaîne est coupée là où la colonne de l'autre parent se divise (`cut_paths`). On ne coupe qu'au-dessus de l'articulation de la tête.
+- **B, les copies du thorax** : un tronc en branche resté sans partenaire peut être accroché après plusieurs chaînes virtuelles de la colonne de l'autre parent, tout en gardant sa place d'origine. Chaque membre pend de la copie où il rencontre son partenaire, et seules les copies utilisées sont construites. L'enfant redonne toujours exactement chaque parent aux poids 0 et 1 : les deux copies coïncident alors avec l'os du parent.
+- **Le rang des pieds** : la position du pied le long de l'axe horizontal du corps, rangée entre la patte la plus en arrière et la plus en avant. Elle sépare les pattes avant et arrière d'un même thorax quand les noms manquent. Sur les données nommées, elle est neutre (une patte de différence). Les deux tests synthétiques de thorax en ont besoin.
+- **La région d'un membre** vient de sa chaîne du haut avant tout son sous-arbre. Certains rigs nomment les orteils des pattes arrière comme des doigts (`index`, `pinky`), et la majorité du sous-arbre lisait alors ces pattes comme des pattes avant. C'était faux à la fois pour l'appariement et pour la mesure. C'est pourquoi les dénominateurs des pattes changent entre les deux tableaux.
+
+**Correction du diagnostic de §1.** Sur les 10 têtes ratées avec les noms :
+- 3 venaient bien de rigs d'une seule chaîne. A les règle.
+- **7 viennent de rigs dont la tête est la racine et porte directement les pattes** : une araignée et deux petites créatures « tout en tête ». Pour eux, apparier racine contre racine fond leur tête-corps avec le corps de l'autre parent. Je pense que c'est le bon comportement, et la mesure les compte à part (« tête-corps »).
+
+**Mesure : 300 couples d'animaux qui nomment leur tête (graine 0).**
+
+| Avec les noms | Une seule tête | Têtes | Membres avant | Membres arrière | Pattes, thorax partagé | Pattes, autres couples |
+|---|---|---|---|---|---|---|
+| Avant (8747981) | 290/293 | 292/302 | 356/397 | 421/447 | 106/136 | 671/708 |
+| **Après** | **293/293** | **295/302** | **365/393** | **431/455** | **117/136** | **679/712** |
+
+Toujours aucun membre apparié entre régions différentes (0/1154). Les 7 couples tête-corps sont comptés à part.
+
+| Sans les noms | Une seule tête | Membres avant | Membres arrière | Pattes, thorax partagé | Ailes | Régions en conflit |
+|---|---|---|---|---|---|---|
+| Avant | 228/289 | 212/397 | 310/447 | 32/136 | 4/4 | 138/901 |
+| Après | 228/289 | 214/393 | 314/455 | 34/136 | 3/4 | 140/908 |
+
+Sans les noms, presque rien ne change, ce qui était attendu : les trois limites traitées concernent surtout les rigs nommés. L'aile perdue vient d'un couple où, sans les noms, une aile de l'insecte coûte moins cher en face d'une autre chaîne latérale.
+
+Sur 300 couples de tout le test (humanoïdes compris) : une seule tête 297/297, membres avant 549/561, membres arrière 551/563.
+
+**Planche** (`build/local_thorax/plate.png`, mêmes recettes que `build/local_regions`) :
+- Les 6 couples à deux parents sont identiques à la planche précédente. Aucun ne passe par la découpe ni par les copies de thorax : le couple souris × abeille garde les mêmes appariements.
+- La corrélation entre poids et part perçue passe de 0,959 à 0,953 (de 0,955 à 0,949 après régénération à t0 0,3). La baisse vient des recettes à trois parents, et **elle date du commit 8747981**, pas de ce passage : l'union à trois parents change entre 22adffd et 8747981, puis reste identique jusqu'ici. Sur la recette pingouin × 59c5baa2 × humain, la part perçue du troisième parent, à son poids de 60 %, tombe de 0,39 à 0,30.
+- Une planche qui montre les copies de thorax demanderait des couples insecte × quadrupède dans le cache de champs des parents choisis à la main, qui n'en contient qu'un (souris × abeille).
+
+**Ce qui reste.**
+
+- **Pattes du thorax partagé, 19 sur 136 encore ratées.** 18 n'ont pas de partenaire libre : l'insecte a 6 pattes, le quadrupède 4, et les pattes en trop restent seules. Les autres sont des cas de coût.
+- **Sans les noms** : 61 couples sur 289 gardent deux têtes. Il faudrait l'option C (classifieur appris), pas encore faite.
+- **Les 7 couples tête-corps** : choix de conception, à revoir seulement si la planche montre un défaut.
+
 ## Sources
 
 - Recognition of shapes by editing their shock graphs (Sebastian, Klein, Kimia, TPAMI 2004) — [PDF](https://typeset.io/pdf/recognition-of-shapes-by-editing-shock-graphs-3xl41436tg.pdf), [cours de Princeton sur les opérations](https://www.cs.princeton.edu/courses/archive/fall03/cs597D/lectures/topological.pdf)
