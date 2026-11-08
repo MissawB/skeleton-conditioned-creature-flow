@@ -190,6 +190,37 @@ Sur 300 couples de tout le test (humanoïdes compris) : une seule tête 297/297,
 - **Sans les noms** : 61 couples sur 289 gardent deux têtes. Il faudrait l'option C (classifieur appris), pas encore faite.
 - **Les 7 couples tête-corps** : choix de conception, à revoir seulement si la planche montre un défaut.
 
+## 7. Résultats de l'option C et d'une règle de côtés (2026-11-08, commits d044d62 à 60bfe76)
+
+**Ce qui a été fait.**
+
+- **Un noteur de têtes appris** (`data/axl/region_model.py`, poids dans `region_model.json`, entraîné par `scripts/train_region_model.py`). Un petit réseau de 64 × 64 unités note chaque chaîne d'un rig à partir de 24 caractéristiques : position et côté de ses bouts dans le repère de la racine, longueur, contact au sol, profondeur dans l'arbre, ce qu'elle porte, chaîne miroir, rangs en hauteur et vers l'avant. Les noms ne servent que d'étiquettes d'entraînement, comme chez SAMoR. Il a été entraîné sur 11 552 rigs nommés distincts du jeu d'entraînement (7 902 animaux et 3 650 humanoïdes), avec un softmax sur les chaînes de chaque rig. L'inférence se fait en numpy pur, et `head_chain` l'utilise quand un rig ne nomme pas sa tête. La règle « le plus en avant et en haut » reste le recours sans fichier de poids. La fusion sans noms garde le même temps : 12 ms par couple, grâce à un cache des dernières notes.
+- **Ce qui a été essayé puis écarté :**
+  - Prendre comme cible toutes les chaînes situées sous la tête nommée. Le modèle choisissait alors parfois une pièce buccale, qui décale l'axe du corps, et les pattes en souffraient (pattes avant 210 contre 256). La cible retenue est la seule chaîne de la tête nommée.
+  - Inscrire la tête prédite comme une région HEAD, pour profiter aussi du réenracinement et de la découpe. Résultats identiques : seul compte le choix de la chaîne.
+  - Ajouter à l'entraînement des copies tournées autour de la verticale. On gagne 4 têtes d'animaux, mais on perd celle du chien enraciné aux épaules et d'autres rigs canoniques des tests. Commité par erreur, puis annulé (60bfe76).
+  - Un bonus d'alignement des colonnes pour les chaînes qui portent toutes deux un membre latéral relevé. Il dégradait le cas avec noms.
+- **Une règle de côtés pour les membres non nommés** : quand les noms ne tranchent pas, un membre central (queue, mâchoire) ne s'apparie jamais avec un membre nettement latéral (patte, aile). Sans les noms, la confusion la plus fréquente était justement queue contre patte arrière (46 sur 137 conflits). Appliquée aussi aux membres nommés, la règle bloquait des paires justes ; elle est donc limitée aux cas sans noms.
+
+**Tête trouvée par animal, sans les noms** (347 animaux du test, rigs non réenracinés) : règle 323, noteur 327. Humanoïdes : règle 1 099, noteur 1 120 sur 1 130.
+
+**Mesure, sans les noms, sur les mêmes 300 couples d'animaux.**
+
+| Sans les noms | Une seule tête | Têtes exactes | Membres avant | Membres arrière | Queues | Régions en conflit |
+|---|---|---|---|---|---|---|
+| Début de journée | 228/289 | 152/302 | 212/397 | 310/447 | 21/45 | 138/901 (15 %) |
+| **Maintenant** | **246/289** | **241/302** | **256/393** | **333/455** | **28/45** | **86/1015 (8 %)** |
+
+Avec les noms, rien ne recule : une seule tête 293/293, pattes avant 366/393, pattes arrière 436/455, thorax partagé 118/136, aucun conflit.
+
+Tous groupes confondus, sans les noms : une seule tête 268/297 → 281/297, pattes avant 476 → 514 sur 561, conflits 28 → 15.
+
+**Ce qui reste, sans les noms.**
+
+- 43 couples d'animaux sur 289 gardent deux têtes.
+- 20 animaux sur 347 ont une tête mal choisie, surtout des créatures tournées dans une autre direction. Les copies tournées n'ont pas réglé ce point sans en casser d'autres.
+- Les ailes appariées aux pattes avant restent la principale confusion de régions. Elle est défendable, l'aile d'un oiseau ou d'une chauve-souris étant un membre antérieur.
+
 ## Sources
 
 - Recognition of shapes by editing their shock graphs (Sebastian, Klein, Kimia, TPAMI 2004) — [PDF](https://typeset.io/pdf/recognition-of-shapes-by-editing-shock-graphs-3xl41436tg.pdf), [cours de Princeton sur les opérations](https://www.cs.princeton.edu/courses/archive/fall03/cs597D/lectures/topological.pdf)
