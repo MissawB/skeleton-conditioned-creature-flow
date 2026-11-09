@@ -27,7 +27,7 @@ PATH_CARRY = 0.5      # pairing a body path chain that carries limbs with one th
 UPRIGHT = 0.5         # a body whose axis has less than this share horizontal stands upright: its feet are not ranked
 RANK_SPREAD = 0.1     # ground limbs whose feet spread less than this along the body are not ranked (_rank_feet)
 PATH_REGION = 0.25    # both body path chains carry limbs of a same named region
-GUESS_WEIGHT = 1.0    # the region term of guessed regions, against the one of names
+GUESS_WEIGHT = 1.5    # the region term of guessed regions, against the one of names
 GUESS_CLASH = 1.0     # pairing limbs whose guessed regions clash (a tail with a leg), when the names do not tell
 
 

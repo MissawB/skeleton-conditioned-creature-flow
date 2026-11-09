@@ -6,7 +6,7 @@ cross-entropy over the classes, the epoch picked on a tenth of the train rigs he
 on the test rigs and writes the weights to data/axl/limb_model.json.
 
 Usage: python scripts/train_limb_model.py [--humanoids 4000] [--epochs 40] [--cache build/limb_model_features.npz]
-       [--decimate]
+       [--decimate] [--balance 0.5]
 """
 import argparse
 import json
@@ -117,6 +117,8 @@ def main():
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--cache", default="build/limb_model_features.npz")
     parser.add_argument("--out", default=str(WEIGHTS))
+    parser.add_argument("--balance", type=float, default=0.0, help="weigh each class by its frequency to the power "
+                        "-balance in the loss (0.5: rare classes such as wings count more)")
     parser.add_argument("--decimate", action="store_true", help="add a copy of each train rig with only the ends of its "
                         "chains kept")
     args = parser.parse_args()
@@ -134,7 +136,9 @@ def main():
     xh, yh = tensor(train["x"][held]), torch.as_tensor(train["y"][held])
     model = Classifier(train["x"].shape[1])
     opt = torch.optim.Adam(model.parameters(), lr=3e-3, weight_decay=1e-4)
-    loss_fn = torch.nn.CrossEntropyLoss()
+    counts = np.bincount(train["y"][fit], minlength=len(CLASSES)).astype(np.float64)
+    weight = (counts / counts.sum()) ** -args.balance
+    loss_fn = torch.nn.CrossEntropyLoss(weight=torch.as_tensor(weight / weight.mean(), dtype=torch.float32))
     best, best_state = np.inf, None
     for epoch in range(args.epochs):
         model.train()

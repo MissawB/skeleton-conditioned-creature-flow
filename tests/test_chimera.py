@@ -638,10 +638,10 @@ def test_limb_cost_weighs_the_guessed_regions_when_unnamed():
     plain = _limb_cost(limb(True), limb(False))                          # direction 1 + ground 1
     assert np.isclose(plain, 2.0)
     same, front_hind = -GUESS_WEIGHT * REGION_BONUS, GUESS_WEIGHT * FRONT_HIND
-    assert np.isclose(_limb_cost(limb(True, one(FRONT)), limb(False, one(FRONT))), max(plain + same, 0.0))
+    assert np.isclose(_limb_cost(limb(True, one(FRONT)), limb(False, one(FRONT))), plain + same)
     assert np.isclose(_limb_cost(limb(True, one(FRONT)), limb(False, one(HIND))), plain + front_hind)
     half = 0.5 * one(FRONT) + 0.5 * one(HIND)
-    assert np.isclose(_limb_cost(limb(True, half), limb(False, one(FRONT))), max(plain + 0.5 * (same + front_hind), 0))
+    assert np.isclose(_limb_cost(limb(True, half), limb(False, one(FRONT))), plain + 0.5 * (same + front_hind))
     assert np.isclose(_limb_cost(limb(True, one(FRONT)), limb(False)), plain)              # one side unguessed
     # The names, when both rigs give them, overrule the guesses (and their weight)
     assert np.isclose(_limb_cost(limb(True, one(HIND), FRONT), limb(False, one(FRONT), FRONT)), plain - REGION_BONUS)
