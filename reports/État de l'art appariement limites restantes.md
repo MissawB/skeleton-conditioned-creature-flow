@@ -221,6 +221,30 @@ Tous groupes confondus, sans les noms : une seule tête 268/297 → 281/297, pat
 - 20 animaux sur 347 ont une tête mal choisie, surtout des créatures tournées dans une autre direction. Les copies tournées n'ont pas réglé ce point sans en casser d'autres.
 - Les ailes appariées aux pattes avant restent la principale confusion de régions. Elle est défendable, l'aile d'un oiseau ou d'une chauve-souris étant un membre antérieur.
 
+## 8. Régions des membres apprises (2026-11-09, commit f852128)
+
+**Pourquoi.** Sans les noms, 84 membres avant restaient seuls alors que la tête était bien appariée, contre 27 avec les noms. Pour 60 d'entre eux, le partenaire juste existait, à un coût de 2,1 à 2,9 (médiane 2,4). C'est juste au-dessus du seuil de 2 (deux membres seuls coûtent 2 × 1,0). Avec les noms, le bonus de région de −1,5 les fait passer. Côté têtes, les 43 couples à deux têtes viennent pour 41 d'entre eux d'une tête mal choisie, et ces erreurs se concentrent sur une vingtaine de rigs : créatures tournées vers z, tête nommée sur un côté, tête collée à la racine. Un détecteur de l'axe gauche-droite par chaînes jumelles n'en aurait corrigé que 2 ou 3.
+
+**Ce qui a été fait.** La seconde moitié de l'option C :
+
+- **Un classifieur de régions des membres** (`data/axl/limb_model.py`, poids dans `limb_model.json`, entraîné par `scripts/train_limb_model.py`). Pour chaque membre qui pend du corps, il donne les probabilités qu'il soit un accessoire de tête, une queue, une aile, un membre avant ou un membre arrière. Il lit 28 caractéristiques prises dans le repère du corps : position le long du corps, pied et rang du pied, direction, portée, contact au sol, côté, ce que le membre porte, hauteurs, membre miroir, rangs parmi les membres.
+- **Son entraînement** porte sur 62 746 membres nommés de 12 506 rigs d'entraînement, vus comme la fusion voit un rig sans noms : la tête et le corps viennent du noteur de têtes.
+- **Sa précision** sur le test est de 87 % des membres d'animaux (avant 548/642, arrière 655/709, queues 115/133, ailes 20/50) et de 99 % de ceux des humanoïdes.
+- **Son usage dans `_limb_cost`** : quand les noms ne tranchent pas, le terme de région devient son espérance sous les probabilités des deux membres. Même région : −1,5. Avant contre arrière : +0,5. Régions incompatibles : +1,0. Un membre nommé compte comme certain. Avec les noms des deux côtés, rien ne change.
+
+**Mesure sans les noms, sur les mêmes 300 couples d'animaux.**
+
+| Sans les noms | Membres avant | Membres arrière | Thorax partagé | Autres pattes | Queues | Régions en conflit |
+|---|---|---|---|---|---|---|
+| Avant ce modèle | 256/393 | 333/455 | 38/136 | 551/712 | 28/45 | 86/1015 |
+| **Avec** | **290/393** | **369/455** | **56/136** | **603/712** | **32/45** | **68/1075** |
+
+Tous groupes confondus, sans les noms : membres avant 514 → 527 sur 561, arrière 516 → 538 sur 563, thorax partagé 12 → 21 sur 32, conflits 15 → 9. Avec les noms, rien ne bouge. Les têtes ne bougent pas non plus (246/289) : le modèle ne touche que les membres. La fusion sans noms passe de 12 à 16 ms par couple.
+
+**Ce qui a été essayé puis écarté.** Une première version mesurait la direction des membres et la position des pieds sur l'axe du corps, qui monte vers la tête. Elle gagnait un peu plus (avant 298, arrière 376, thorax 65), mais classait arrière les pattes avant du chien des tests, et le test insecte contre chien échouait. La version gardée prend l'axe horizontal et ajoute le rang des pieds parmi les membres. Choisir la première sur ces 300 couples aurait réglé le modèle sur le jeu de test.
+
+**Limite.** Le chien jouet des tests a des pattes de 2 articulations, bien moins que les rigs d'apprentissage. Le modèle ne lui donne que 21 à 23 % de chances d'avant pour ses pattes avant, contre 0 % pour ses pattes arrière : le classement est juste, la certitude faible. Le test vérifie ce classement, pas la classe gagnante.
+
 ## Sources
 
 - Recognition of shapes by editing their shock graphs (Sebastian, Klein, Kimia, TPAMI 2004) — [PDF](https://typeset.io/pdf/recognition-of-shapes-by-editing-shock-graphs-3xl41436tg.pdf), [cours de Princeton sur les opérations](https://www.cs.princeton.edu/courses/archive/fall03/cs597D/lectures/topological.pdf)
