@@ -625,3 +625,22 @@ def test_limb_cost_keeps_an_unnamed_central_limb_off_the_side_ones():
     assert _limb_cost(limb(0.0), limb(0.3)) == BIG                       # a tail never with a leg when unnamed
     assert _limb_cost(limb(0.0), limb(0.02)) < BIG                       # two central limbs pair
     assert _limb_cost(limb(0.0, FRONT), limb(0.3, FRONT)) < BIG          # the names tell: a front leg measured central
+
+
+def test_limb_cost_weighs_the_guessed_regions_when_unnamed():
+    from data.axl.chimera import _limb_cost
+    from data.axl.limb_model import CLASSES
+    one = lambda r: np.eye(len(CLASSES))[CLASSES.index(r)]
+
+    def limb(ground, guess=None, region=0):
+        return {"s": 0.0, "rank": None, "direction": np.array([0.0, -1.0, 0.0]) if ground else np.array([1.0, 0, 0]),
+                "reach": 1.0, "ground": ground, "side": 0.3, "appendage": False, "region": region, "guess": guess}
+    plain = _limb_cost(limb(True), limb(False))                          # direction 1 + ground 1
+    assert np.isclose(plain, 2.0)
+    assert np.isclose(_limb_cost(limb(True, one(FRONT)), limb(False, one(FRONT))), 0.5)    # sure guesses: the bonus
+    assert np.isclose(_limb_cost(limb(True, one(FRONT)), limb(False, one(HIND))), 2.5)     # front with hind
+    half = 0.5 * one(FRONT) + 0.5 * one(HIND)
+    assert np.isclose(_limb_cost(limb(True, half), limb(False, one(FRONT))), 2.0 - 0.75 + 0.25)
+    assert np.isclose(_limb_cost(limb(True, one(FRONT)), limb(False)), plain)              # one side unguessed
+    # The names, when both rigs give them, overrule the guesses
+    assert np.isclose(_limb_cost(limb(True, one(HIND), FRONT), limb(False, one(FRONT), FRONT)), 0.5)

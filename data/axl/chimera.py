@@ -27,6 +27,7 @@ PATH_CARRY = 0.5      # pairing a body path chain that carries limbs with one th
 UPRIGHT = 0.5         # a body whose axis has less than this share horizontal stands upright: its feet are not ranked
 RANK_SPREAD = 0.1     # ground limbs whose feet spread less than this along the body are not ranked (_rank_feet)
 PATH_REGION = 0.25    # both body path chains carry limbs of a same named region
+GUESS_CLASH = 1.0     # pairing limbs whose guessed regions clash (a tail with a leg), when the names do not tell
 
 
 @dataclass
@@ -350,7 +351,8 @@ def _limb_features(skel: Skeleton, chains: list, top: int, at: np.ndarray, axis:
 def _limb_cost(fa: dict, fb: dict) -> float:
     """CharacterMixer's ingredients on whole limbs (where they hang along the body, their direction from the attach,
     their reach), plus the ground and the named regions; sides and appendages never cross, nor clashing regions, nor,
-    when the names do not tell, a central limb (a tail, a jaw) with one clearly on a side (a leg, a wing)."""
+    when the names do not tell, a central limb (a tail, a jaw) with one clearly on a side (a leg, a wing). When the names
+    do not tell and both limbs have guessed regions (_limb_guesses), the region term is its expectation under them."""
     if fa["appendage"] != fb["appendage"] or \
             (abs(fa["side"]) > SIDE_EPS and abs(fb["side"]) > SIDE_EPS and fa["side"] * fb["side"] < 0):
         return BIG
@@ -360,6 +362,9 @@ def _limb_cost(fa: dict, fb: dict) -> float:
         sides = sorted((abs(fa["side"]), abs(fb["side"])))
         if sides[0] <= SIDE_EPS and sides[1] > 2 * SIDE_EPS:
             return BIG
+        ga, gb = fa.get("guess"), fb.get("guess")
+        if ga is not None and gb is not None:
+            region = float(ga @ _region_table() @ gb)
     else:
         if ra == rb:
             region = -REGION_BONUS
@@ -373,6 +378,31 @@ def _limb_cost(fa: dict, fb: dict) -> float:
     cost = (2 * along + (1 - float(fa["direction"] @ fb["direction"]))
             + 0.5 * abs(np.log(fa["reach"] / fb["reach"])) + float(fa["ground"] != fb["ground"]) + region)
     return max(cost, 0.0)
+
+
+def _region_table() -> np.ndarray:
+    """Region term of _limb_cost between the classes of data.axl.limb_model, a clash costing GUESS_CLASH."""
+    from data.axl.limb_model import CLASSES
+    return np.array([[-REGION_BONUS if r == q else FRONT_HIND if {r, q} <= {FRONT, HIND} else GUESS_CLASH
+                      for q in CLASSES] for r in CLASSES])
+
+
+def _limb_guesses(skel: Skeleton, chains: list, tops: list) -> dict:
+    """Top chain -> region probabilities (over data.axl.limb_model.CLASSES) of each limb: the learned guesses for a rig
+    that names no bones, one-hot from the names for a named limb (half front, half hind for a LIMB), none otherwise."""
+    from data.axl.limb_model import CLASSES, guesses
+    if skel.region is None:
+        p = guesses(skel, chains, tops)
+        return {} if p is None else dict(zip(tops, p))
+    eye = np.eye(len(CLASSES))
+    out = {}
+    for k in tops:
+        r = limb_region(skel, chains, k)
+        if r in CLASSES:
+            out[k] = eye[CLASSES.index(r)]
+        elif r == LIMB:
+            out[k] = 0.5 * (eye[CLASSES.index(FRONT)] + eye[CLASSES.index(HIND)])
+    return out
 
 
 def _rank_feet(feats: list) -> None:
@@ -516,8 +546,8 @@ def match_skeletons(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost
         """Hungarian assignment of whole limbs (or trunk branches) whose attaches meet in the child, and its total cost."""
         if not tops_a or not tops_b:
             return [], LIMB_UNMATCHED * (len(tops_a) + len(tops_b))
-        la = [_limb_features(a, ca, k, at_a, axis_a) for k in tops_a]
-        lb = [_limb_features(b, cb, k, at_b, axis_b) for k in tops_b]
+        la = [dict(_limb_features(a, ca, k, at_a, axis_a), guess=guess_a.get(k)) for k in tops_a]
+        lb = [dict(_limb_features(b, cb, k, at_b, axis_b), guess=guess_b.get(k)) for k in tops_b]
         _rank_feet(la), _rank_feet(lb)
         meet = _meet(ca, cb, matched, hang_a, hang_b)
         cost = np.array([[_limb_cost(x, y) if meet(ca[ka].parent, cb[kb].parent) else BIG
@@ -527,9 +557,11 @@ def match_skeletons(a: Skeleton, ca: list, b: Skeleton, cb: list, unmatched_cost
         return [(tops_a[r], tops_b[c]) for r, c in found], total
 
     # Trunk branches first (a pelvis with a pelvis), so that the limbs they carry hang from a matched chain
+    guess_a, guess_b = {}, {}
     matched.update(pair(trunk_a, trunk_b)[0])
     tops_a = [k for k, c in enumerate(ca) if k not in body_a and c.parent in body_a]
     tops_b = [k for k, c in enumerate(cb) if k not in body_b and c.parent in body_b]
+    guess_a, guess_b = _limb_guesses(a, ca, tops_a), _limb_guesses(b, cb, tops_b)
     hang_a, hang_b = {}, {}
     limbs, best = pair(tops_a, tops_b)
     inverse = {v: k for k, v in matched.items()}
