@@ -266,6 +266,20 @@ Tous groupes confondus, sans les noms : membres avant 514 → 527 sur 561, arri�
 
 Mais ce modèle lit les ailes horizontales de l'oiseau des tests comme des membres avant (85–89 %), qui s'apparient donc aux pattes avant du chien. `test_match_bird_wings_stay_unmatched` et `test_fuse_unmatched_part_shrinks_to_its_attach` exigent l'inverse : les ailes restent à part et rétrécissent selon leur poids. Anatomiquement, c'est défendable, l'aile étant un membre antérieur. Mais c'est un choix sur ce que doit devenir une chimère chien × oiseau, pas un détail technique.
 
+## 10. Le choix des ailes contourné (2026-11-09, commit a0e46de)
+
+Sans décision sur les ailes, le comportement des tests est gardé : chez une chimère chien × oiseau, les ailes restent à part. Le modèle des rigs simplifiés lisait les ailes de l'oiseau jouet comme des membres avant, parce qu'il connaissait mal les ailes : 19 sur 50 au test, pour 3 % des exemples. Il est réentraîné avec en plus `--balance 0.5`, chaque classe étant pondérée dans la perte par l'inverse de la racine de sa fréquence. Les ailes passent à 28 sur 50, et celles de l'oiseau jouet à environ 45 % « aile » pour 50 % « avant ». Le poids des régions devinées est réglé à 1,5 sur des couples du jeu d'entraînement : il réduit les conflits de 77 à 58 à pattes égales. Au poids 2, deux tests de rigs jouets échouent encore.
+
+| Sans les noms (300 couples d'animaux du test) | Membres avant | Membres arrière | Thorax partagé | Queues | Régions en conflit |
+|---|---|---|---|---|---|
+| Début de journée (avant le modèle de membres) | 256/393 | 333/455 | 38/136 | 28/45 | 86 |
+| 5e11685 | 290/393 | 375/455 | 57/136 | 33/45 | 68 |
+| **a0e46de** | **307/393** | **375/455** | **70/136** | **34/45** | **40** |
+
+Avec les noms, rien ne change. Tous groupes confondus, sans les noms : membres avant 525/561, arrière 537/563, thorax partagé 22/32, conflits 6 (15 au départ). Toute la suite passe.
+
+Les poids de 1 et 2 sans pondération restent dans `build/` (non suivi). Le choix des ailes reste ouvert. Si l'utilisateur veut que les ailes fusionnent avec les pattes avant, le modèle sans pondération au poids 2 gagne encore quelques pattes (avant 313, arrière 387, thorax 73, conflits 44).
+
 ## Sources
 
 - Recognition of shapes by editing their shock graphs (Sebastian, Klein, Kimia, TPAMI 2004) — [PDF](https://typeset.io/pdf/recognition-of-shapes-by-editing-shock-graphs-3xl41436tg.pdf), [cours de Princeton sur les opérations](https://www.cs.princeton.edu/courses/archive/fall03/cs597D/lectures/topological.pdf)
