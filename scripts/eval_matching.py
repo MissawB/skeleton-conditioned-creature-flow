@@ -11,7 +11,7 @@ the names given to the matcher or hidden from it. The names stay the truth in bo
 - legs of a shared thorax: front and hind legs paired, apart for the pairs where a parent hangs at least 4 legs from
   one body chain.
 
-Usage: python scripts/eval_matching.py [--pairs 300] [--group animal] [--seed 0]
+Usage: python scripts/eval_matching.py [--pairs 300] [--group animal] [--seed 0] [--split test]
 """
 import argparse
 import sys
@@ -94,8 +94,9 @@ def main():
     parser.add_argument("--pairs", type=int, default=300)
     parser.add_argument("--group", default="animal")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--split", default="test", help="train to tune a weight without looking at the test rigs")
     args = parser.parse_args()
-    ds = AXLDataset("data/cache/axl", "test", num_points=2048, augment=False)
+    ds = AXLDataset("data/cache/axl", args.split, num_points=2048, augment=False)
     group = None if args.group == "all" else args.group
     skeletons = {}
     for i in range(len(ds.uuids)):
@@ -110,7 +111,7 @@ def main():
         i, j = rng.choice(pool, 2, replace=False)
         for hide in (False, True):
             totals[hide] += measure(skeletons[int(i)], skeletons[int(j)], hide)
-    print(f"{len(pool)} creatures naming their head ({args.group}), {args.pairs} random pairs, seed {args.seed}")
+    print(f"{len(pool)} {args.split} creatures naming their head ({args.group}), {args.pairs} random pairs, seed {args.seed}")
     for hide, t in totals.items():
         ratio = lambda k: f"{t[k]}/{t[k + ' possible']}"
         print(f"  {'names hidden' if hide else 'named       '}: one head {t['one head']}/{t['pairs']} "

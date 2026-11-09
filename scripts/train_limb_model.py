@@ -6,6 +6,7 @@ cross-entropy over the classes, the epoch picked on a tenth of the train rigs he
 on the test rigs and writes the weights to data/axl/limb_model.json.
 
 Usage: python scripts/train_limb_model.py [--humanoids 4000] [--epochs 40] [--cache build/limb_model_features.npz]
+       [--decimate]
 """
 import argparse
 import json
@@ -34,7 +35,24 @@ def rig_rows(skel):
     return limb_table(hidden, chains, tops), labels
 
 
-def extract(split: str, humanoids: int, seed: int) -> dict:
+def decimated(skel):
+    """The rig with only the two ends of each chain (data.axl.chimera.split_chains) kept: the same creature drawn with
+    as few bones as the simplest rigs, so the model does not lean on the joint counts."""
+    kids = C._children(skel.parents)
+    keep = np.array([skel.parents[j] < 0 or len(kids[j]) != 1 or len(kids[skel.parents[j]]) != 1
+                     for j in range(len(skel.parents))])
+    index = np.cumsum(keep) - 1
+    parents = []
+    for j in np.where(keep)[0]:
+        q = skel.parents[j]
+        while q >= 0 and not keep[q]:
+            q = skel.parents[q]
+        parents.append(int(index[q]) if q >= 0 else -1)
+    return replace(skel, joints=skel.joints[keep], parents=np.array(parents), appendage=skel.appendage[keep],
+                   region=None if skel.region is None else skel.region[keep])
+
+
+def extract(split: str, humanoids: int, seed: int, decimate: bool = False) -> dict:
     ds = AXLDataset("data/cache/axl", split, num_points=2048, augment=False)
     rng = np.random.default_rng(seed)
     seen, picks = set(), {"animal": [], "humanoid": []}
@@ -52,21 +70,22 @@ def extract(split: str, humanoids: int, seed: int) -> dict:
             skel = skeleton_of(ds, i)
             if skel.region is None:
                 continue
-            x, y = rig_rows(skel)
-            if not (y >= 0).any():
-                continue
-            rows["x"].append(x); rows["y"].append(y); rows["rig"].append(np.full(len(y), r))
-            rows["group"].append(np.full(len(y), g))
-            r += 1
+            for copy in (skel, decimated(skel)) if decimate else (skel,):
+                x, y = rig_rows(copy)
+                if not (y >= 0).any():
+                    continue
+                rows["x"].append(x); rows["y"].append(y); rows["rig"].append(np.full(len(y), r))
+                rows["group"].append(np.full(len(y), g))
+                r += 1
     return {k: np.concatenate(v) for k, v in rows.items()}
 
 
-def load(cache: Path, humanoids: int) -> tuple:
+def load(cache: Path, humanoids: int, decimate: bool = False) -> tuple:
     if cache.exists():
         z = np.load(cache, allow_pickle=False)
         unpack = lambda p: {k[len(p):]: z[k] for k in z.files if k.startswith(p)}
         return unpack("train_"), unpack("test_")
-    train, test = extract("train", humanoids, 0), extract("test", -1, 0)
+    train, test = extract("train", humanoids, 0, decimate), extract("test", -1, 0)
     cache.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(cache, **{f"train_{k}": v for k, v in train.items()}, **{f"test_{k}": v for k, v in test.items()})
     return train, test
@@ -98,9 +117,11 @@ def main():
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--cache", default="build/limb_model_features.npz")
     parser.add_argument("--out", default=str(WEIGHTS))
+    parser.add_argument("--decimate", action="store_true", help="add a copy of each train rig with only the ends of its "
+                        "chains kept")
     args = parser.parse_args()
     torch.manual_seed(0)
-    train, test = load(Path(args.cache), args.humanoids)
+    train, test = load(Path(args.cache), args.humanoids, args.decimate)
     keep = train["y"] >= 0
     print(f"train {len(np.unique(train['rig']))} rigs, {int(keep.sum())} labelled limbs "
           f"({np.bincount(train['y'][keep], minlength=len(CLASSES)).tolist()} per class), test {int((test['y'] >= 0).sum())}")
