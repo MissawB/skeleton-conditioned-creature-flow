@@ -39,9 +39,40 @@ Ce qui a compté, dans l'ordre : le biais multi-échelle, des squelettes qui dis
 
 **Limites principales** : les formes sont des cylindres autour d'un squelette paramétrique, pas de vrais animaux, et les 5 familles sont séparées par construction ; le 100 % mesure que le modèle suit le squelette, pas qu'il généralise. La surface générée reste plus diffuse que la vraie (0.0029 contre 0.0004).
 
-## En cours : toutes les espèces
+## Étape 2 : toutes les espèces et les chimères
 
-L'étape 2 remplace les quadrupèdes procéduraux par **40 000 créatures réelles d'[Articulation-XL2.0](https://huggingface.co/datasets/Seed3D/Articulation-XL2.0)** (animaux, créatures mythiques, personnages), avec des squelettes de topologie libre. Les données sont prêtes ([rapport](docs/axl/report.md)) ; le modèle à squelette libre (encodeur de graphe, code de forme, OT sur GPU) est en cours de mise au point. Feuille de route : [conception](docs/conception.md) ; état de l'art : [docs/etat-de-l-art.md](docs/etat-de-l-art.md).
+L'étape 2 remplace les quadrupèdes procéduraux par **40 000 créatures réelles d'[Articulation-XL2.0](https://huggingface.co/datasets/Seed3D/Articulation-XL2.0)** (animaux, créatures mythiques, personnages, jouets), aux squelettes de topologie libre ([rapport sur les données](docs/axl/report.md)). Le but est une « machine à créatures » : choisir 2 à 4 parents et leurs poids, ou les tirer au hasard, et obtenir une chimère dont les traits **fusionnent** au lieu de former un patchwork.
+
+**Où en est le projet (novembre 2026, branche `feat/bone-fields`)**
+
+| Brique | État | Chiffres clés |
+|---|---|---|
+| Modèle de corps à squelette libre (`CreatureDiT`, os d'appendices) | utilisable, surface voilée | `appendage_v1` : points perdus loin de la surface 26 % (52 % sans les os d'appendices) |
+| Champs d'occupation par os (auto-encodeur, ancres de surface) | référence : essai 14, sur 3 682 créatures | jeu tenu à part : surface hors de 0,02 à 24 % (encodeur) et 15 % (codes affinés) |
+| Générateur de codes d'os | échoue sur les créatures jamais vues | points perdus loin 0,615, contre 0,289 pour `appendage_v1` |
+| Fusion des squelettes, 2 à N parents | faite | topologie fixe quel que soit le poids ; fusion en 4 à 16 ms |
+| Fusion directe des champs sur le squelette fusionné | référence pour les chimères | corrélation poids / part perçue 0,958, parents reconnaissables mais collés |
+| Régénération SDEdit (t0 = 0,3) | fond les fragments en un seul corps | corrélation 0,957 ; les parties collées restent collées |
+
+**Appariement des squelettes, pour qu'une chimère n'ait qu'une tête et quatre pattes.** Les chaînes d'os sont appariées région par région : tête, tronc, queue, ailes, membres avant et arrière. Quand les os sont nommés, les noms donnent les régions. Sinon, deux petits réseaux entraînés sur les rigs nommés prennent le relais : un noteur de têtes (`data/axl/region_model.py`) et un classifieur de régions des membres (`data/axl/limb_model.py`). Les chiffres portent sur 300 couples d'animaux du test (`scripts/eval_matching.py`) :
+
+| | Une seule tête | Membres avant | Membres arrière |
+|---|---|---|---|
+| Os nommés | 293/293 | 366/393 | 436/455 |
+| Noms cachés, avant les modèles appris | 228/289 | 212/397 | 310/447 |
+| Noms cachés, aujourd'hui | 246/289 | 307/393 | 375/455 |
+
+**Têtes.** Quand les deux têtes sont appariées, la fusion directe fait la moyenne de leurs champs sans aligner leurs traits. Mesurée sur la tête seule (`scripts/head_plates.py`), elle a deux défauts :
+- **Une surface de seuil.** À 50/50, 15 % de la surface de la tête ne vient d'aucun des deux parents, et jusqu'à 43 % pour certains couples.
+- **Une petite tête avalée.** Une tête plus petite que l'autre disparaît dans la grosse.
+
+La prochaine étape consiste à apparier les ancres de surface des deux têtes et à interpoler leurs positions et leurs latents.
+
+Les comptes rendus détaillés sont dans **[reports/](reports/)**, avec un état de l'art pour chaque sujet : chimères, champs par os, fusion directe, appariement des squelettes, fusion des têtes. Feuille de route : [conception](docs/conception.md).
+
+**Limites actuelles**
+- Les surfaces du modèle de corps restent voilées, et les visages illisibles : la passe visage dense a été mise en pause.
+- Les parents d'une chimère sont reconnaissables, mais encore collés plutôt que fondus.
 
 ---
 
@@ -69,20 +100,34 @@ Dans la visionneuse, le curseur $t \in [0, 1]$ montre la créature émerger du b
 
 ### Toutes espèces (étape 2)
 ```bash
-python scripts/build_axl_cache.py --split train --workers 8
+python scripts/build_axl_cache.py --split train --workers 8          # cache Articulation-XL (~4,8 Go)
 python scripts/build_axl_cache.py --split test
-python scripts/train_axl.py --config configs/axl_config.yaml
+python scripts/build_appendage_annex.py --split train                 # os d'appendices (puis --split test)
+python scripts/train_axl.py --config configs/appendage_config.yaml   # modèle de corps (entraîné sur Kaggle : scripts/kaggle_job.py)
 python scripts/evaluate_axl.py --checkpoint <checkpoint.pt>
+```
+
+### Champs par os et chimères
+```bash
+python scripts/build_fields.py --shell --out data/cache/axl_fields_shell --train-animals 2000   # cache des champs (essai 14)
+python scripts/train_fields.py --config configs/fields_trial14.yaml  # auto-encodeur de champs par os
+python scripts/eval_fields.py --config configs/fields_trial14.yaml --checkpoint <checkpoint.pt> --set eval --refine 50
+python scripts/field_blend_plates.py --out build/plates/blend --regenerate 0.3   # planche des chimères (fusion directe + SDEdit)
+python scripts/chimera_n_plates.py                                   # chimères à N parents sur le modèle de corps
+python scripts/eval_matching.py --pairs 300 --group animal           # appariement des squelettes, avec et sans les noms
+python scripts/head_plates.py --out build/local_heads/heads          # mesure et planche des têtes seules
 ```
 
 ## Organisation du code
 
 ```text
-configs/     hyperparamètres (default_config.yaml : quadrupèdes, axl_config.yaml : toutes espèces)
+configs/     hyperparamètres (default_config.yaml : quadrupèdes, appendage_config.yaml : corps toutes espèces, fields_trial*.yaml : champs par os)
 data/        générateur procédural SMAL-like, couplage OT, données Articulation-XL (data/axl)
-models/      Point-DiT, encodeurs de squelette, flow matching, OT sur GPU, modèle à squelette libre
-pipeline/    entraînement, EMA, greffe de chimères, métriques
-scripts/     préparation des données, entraînement, évaluation, export
+models/      Point-DiT, encodeurs de squelette, flow matching, OT sur GPU, modèle à squelette libre, champs par os, générateur de codes
+data/axl/    Articulation-XL, régions du corps, fusion des squelettes (chimera.py, chimera_n.py), modèles de régions appris
+pipeline/    entraînement, EMA, fusion directe des champs, mesures des têtes, métriques
+scripts/     préparation des données, entraînement (local et Kaggle), évaluation, planches de chimères, export
 viewer/      visionneuse Three.js
-docs/        résultats détaillés, conception, état de l'art, rapport Articulation-XL
+docs/        résultats détaillés de l'étape 1, conception, rapport Articulation-XL, spécifications et plans
+reports/     états de l'art et bilans de l'étape 2
 ```
