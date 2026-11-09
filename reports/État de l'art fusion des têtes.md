@@ -1,0 +1,201 @@
+# État de l'art : fondre deux têtes en une seule
+
+Date : 2026-11-09. Branche : `feat/bone-fields`, après le commit a0e46de (régions des membres apprises).
+
+**Question.** Une chimère doit avoir une seule tête, et cette tête doit mêler les traits des deux parents au lieu de les superposer. Où en est le projet sur ces deux points, et que propose la littérature, à jour de novembre 2026 ?
+
+**Ce que ce document ne refait pas :**
+- l'appariement des squelettes ([`État de l'art appariement des squelettes.md`](État%20de%20l'art%20appariement%20des%20squelettes.md) et [`… limites restantes.md`](État%20de%20l'art%20appariement%20limites%20restantes.md)) ;
+- le choix entre fusion directe et régénération ([`État de l'art fusion directe.md`](État%20de%20l'art%20fusion%20directe.md)).
+
+Il ne reprend de ces rapports que ce qui touche la tête.
+
+## En bref
+
+1. **La fusion des têtes pose deux problèmes distincts.**
+   - **Le squelette : n'avoir qu'une tête.** C'est réglé quand les os sont nommés (293/293). Sans les noms, 43 couples d'animaux sur 289 gardent encore deux têtes, presque tous parce que la tête d'un parent est mal choisie.
+   - **La forme : une tête qui mêle les deux parents.** Ce point n'a jamais été traité en tant que tel. La fusion directe (`pipeline/field_blend.py`) lit chaque parent le long de l'os de tête et fait la moyenne des deux champs. Rien n'aligne le museau sur le bec, ni les yeux sur les yeux.
+2. **La littérature est nette sur la forme.** Moyenner deux champs implicites sans correspondance donne des **traits fantômes** : un bec à moitié présent, deux mâchoires décalées. Toutes les méthodes récentes de morphing passent par une correspondance avant de mélanger (4Deform, NISE, DIF-Net), ou bien régénèrent la forme dans un modèle génératif (MorphAny3D, SDEdit).
+3. **Trouver les correspondances entre têtes d'espèces différentes est devenu faisable sans annotation.**
+   - **Caractéristiques de modèles d'images projetées sur la surface :** Diff3F, Neural Semantic Surface Maps, DenseMatcher.
+   - **Caractéristiques de générateurs 3D :** HNSR, SIGGRAPH Asia 2025.
+   - **Recalage appris de têtes non humaines :** RegHead, juillet 2026, environ 5 s par tête.
+   - Les deux premières familles sont trop lourdes pour la fusion en direct. En revanche, nos parents viennent d'une bibliothèque fixe, donc tout ce qui se calcule par parent peut se précalculer.
+4. **Notre représentation offre une correspondance gratuite que nous n'utilisons pas.** L'auto-encodeur de champs porte des **ancres de surface** par articulation, avec une position et un latent chacune. Les apparier entre les deux têtes, puis interpoler positions et latents, revient à faire chez nous ce que DIF-Net fait avec son gabarit. C'est l'option la moins chère : sans entraînement et testable sur le PC.
+5. **Ma recommandation, dans l'ordre :**
+   - mesurer d'abord la tête seule, car aucune mesure actuelle ne la regarde ;
+   - ensuite essayer l'appariement des ancres de tête ;
+   - puis une régénération limitée à la tête (SDEdit masqué) ;
+   - garder la correspondance par caractéristiques d'images comme recours précalculé.
+
+---
+
+## 1. Où en sont les têtes
+
+### 1.1 Une seule tête dans le squelette
+
+Les mesures portent sur les 300 couples d'animaux du test qui nomment leur tête (graine 0, `scripts/eval_matching.py`).
+
+| | Une seule tête |
+|---|---|
+| Avec les noms | 293/293 (plus 7 couples où la tête est aussi le corps, comptés à part) |
+| Sans les noms, au départ | 228/289 |
+| Sans les noms, avec le noteur de têtes appris | **246/289** |
+
+Sur les 43 couples restants sans les noms, 41 viennent d'une tête mal choisie. Ces erreurs se concentrent sur une vingtaine de rigs : créatures tournées vers z, tête nommée sur un côté, tête collée à la racine. Le noteur trouve la tête de 327 animaux sur 347. Ont déjà été essayés puis écartés :
+- les copies tournées autour de la verticale ;
+- la chaîne la plus épaisse prise pour la tête (260/347) ;
+- un détecteur de l'axe gauche-droite, qui n'aurait corrigé que 2 ou 3 rigs.
+
+### 1.2 Une seule tête dans la forme
+
+Quand les deux chaînes de tête sont appariées, la fusion directe procède ainsi (`pipeline/field_blend.py`) :
+- Chaque point interrogé près de l'os de tête de l'enfant est déplacé le long de cet os jusque dans chaque parent.
+- Le décalage est **tourné mais pas mis à l'échelle**, pour que chaque parent garde l'épaisseur de ses membres.
+- Le champ de l'enfant est la **moyenne des logits** des parents, pondérée par les poids de la partie.
+
+Pour une tête, cela a trois conséquences, que je déduis du code et que les planches ne montrent qu'à basse résolution :
+- **Là où les deux têtes se recouvrent**, le crâne commun sort bien.
+- **Un trait qu'un seul parent possède à un endroit donné**, comme le bec qui dépasse du museau ou une corne, reçoit la moyenne d'un logit « dedans » et d'un logit « dehors ». Selon le poids, le trait apparaît en entier, à moitié, ou disparaît d'un coup. C'est un fondu de seuil, pas une transformation du trait.
+- **Deux traits homologues placés à des endroits différents**, comme les yeux d'un chien et ceux d'une poule, ne se rejoignent jamais. Au mieux, on voit deux paires d'yeux affaiblies.
+
+Les autres pistes déjà essayées n'y changent rien :
+- **SDEdit à t0 = 0,3** sur `appendage_v1` fond les fragments en un seul corps (r 0,957), mais les parties collées restent collées.
+- **La passe visage dense** (étape 2b, `checkpoints/head_trial3`) a été mise en pause : sa qualité ne passait pas (écart 0,0235 pour un seuil de 0,018).
+
+**Aucune mesure actuelle ne regarde la tête seule.** La corrélation poids / part perçue se calcule sur toute la créature.
+
+## 2. Ce que fait la littérature
+
+### 2.1 Moyenner deux champs sans correspondance : l'échec connu
+
+- **NISE** interpole linéairement deux SDF pré-entraînées. 4Deform (CVPR 2025) lui reproche de ne pas contrôler les formes intermédiaires, et propose à la place une déformation guidée par une correspondance, même bruitée et incomplète, qui accepte les changements de topologie ([arXiv 2502.20208](https://arxiv.org/html/2502.20208v1), [supplément](https://openaccess.thecvf.com/content/CVPR2025/supplemental/Sang_4Deform_Neural_Surface_CVPR_2025_supplemental.pdf)).
+- **Sang et al.** (ICLR 2025) apprennent un champ de vitesse lisse qui transporte la surface, plutôt que de mélanger deux champs ([arXiv 2501.14038](https://arxiv.org/html/2501.14038v1)).
+- **FLOWING** (NeurIPS 2025) attribue les **fantômes** des morphings neuronaux aux déformations mal contraintes ([diapositives](https://neurips.cc/media/neurips-2025/Slides/116569.pdf)).
+- **Buonomo et al.** (SGP 2025) contraignent le volume pour éviter qu'une partie disparaisse puis réapparaisse ailleurs, ce qui est exactement le fondu de seuil décrit en §1.2 ([article](https://perso.liris.cnrs.fr/jdigne/articles/buonomo25.pdf)).
+
+**Établi :** un morphing propre entre deux formes passe soit par une correspondance, soit par un transport. La moyenne directe sert de base de comparaison.
+
+### 2.2 Correspondances entre têtes d'espèces différentes
+
+- **À l'intérieur d'un auto-encodeur implicite.** DIF-Net (CVPR 2021) écrit chaque forme comme un **gabarit partagé** plus un champ de déformation propre à l'instance. La correspondance dense sort de l'apprentissage, sans aucune étiquette ([CVPR 2021](https://openaccess.thecvf.com/content/CVPR2021/html/Deng_Deformed_Implicit_Field_Modeling_3D_Shapes_With_Learned_Dense_Correspondence_CVPR_2021_paper.html)). Deep Implicit Templates fait de même ([arXiv 2011.14565](https://fugumt.com/fugumt/paper_check/2011.14565v2_enmode)). Ces travaux restent limités à une catégorie à la fois.
+- **Par des modèles d'images.**
+  - **Diff3F** (CVPR 2024) projette sur des surfaces non texturées les caractéristiques d'un modèle de diffusion d'images, sans entraînement. Il apparie des formes d'espèces, de poses et de topologies différentes ([arXiv 2311.17024](https://arxiv.org/html/2311.17024v2)).
+  - **Neural Semantic Surface Maps** (Eurographics 2024) part d'appariements d'images bruités sur des rendus, puis en tire une carte continue et bijective entre deux formes non isométriques ([diglib](https://diglib.eg.org/handle/10.1111/cgf15005)). Ses formes doivent être de genre zéro.
+  - **DenseMatcher** (ICLR 2025) affine ces caractéristiques par un réseau 3D, puis résout la correspondance par cartes fonctionnelles. Il gagne 43,5 % sur Diff3F et d'autres bases ([arXiv 2412.05268](https://arxiv.org/abs/2412.05268)).
+- **Par des générateurs 3D.** HNSR (SIGGRAPH Asia 2025) lit des caractéristiques globales puis locales dans un générateur 3D pré-entraîné et apparie du grossier au fin, sans entraînement, y compris entre catégories ([arXiv 2509.17431](https://arxiv.org/abs/2509.17431)).
+- **Spécifique aux têtes non humaines.** RegHead (juillet 2026) recale en une passe une tête neutre d'animal, de créature ou de personnage stylisé :
+  - il prédit les transformations de quelques milliers d'ancres, puis les propage par skinning ;
+  - il prend environ 5 s par tête, contre jusqu'à 30 min pour l'optimisation ;
+  - il est entraîné sur environ 20 000 têtes synthétiques ([alphaXiv 2607.12206](https://www.alphaxiv.org/abs/2607.12206)).
+  
+  Il vise les expressions d'une même tête, pas deux têtes d'espèces différentes. Son schéma « ancres + propagation » est pourtant très proche de nos ancres de surface.
+
+**Établi :** la correspondance entre espèces sans annotation marche, au prix d'un modèle d'images ou d'un générateur 3D. **Mon avis :** ce prix se paie une seule fois par parent de la bibliothèque, pas à chaque fusion.
+
+### 2.3 Régénérer la tête plutôt que la mélanger
+
+- **MorphAny3D** (2026) mélange les latents structurés de deux objets **dans l'attention** de TRELLIS. Il obtient des morphings entre catégories nettement préférés aux interpolations directes (FID 112 contre 151 à 409) ([arXiv 2601.00204](https://arxiv.org/html/2601.00204)). Le rapport précédent l'a écarté pour son coût : 24 Go de mémoire et des dizaines de secondes par créature.
+- **BlendedPC** (ICCV 2025) édite **une région** d'un nuage de points par diffusion, en gardant le reste intact. Il bat une base de type RePaint, qui bruite et débruite seulement sous un masque ([arXiv 2507.15399](https://arxiv.org/abs/2507.15399v1)).
+- **Muses** (CVPR 2026) compose les parties grossièrement, puis laisse un générateur fort régénérer les détails. Une tête de cerf sur un corps de poulpe y est une partie choisie, pas un mélange ([arXiv 2601.03256](https://arxiv.org/html/2601.03256v2)).
+
+**Établi :** la régénération limitée à une région est une technique courante en 2025. **Non vérifié :** je n'ai trouvé aucun travail qui mêle deux têtes d'espèces différentes en une tête intermédiaire ; les travaux de créatures choisissent une tête.
+
+### 2.4 Trouver la tête sans les noms
+
+- Les générateurs de squelettes récents produisent un squelette, des poids de peau et un nom par articulation dans leur sortie : UniRig (SIGGRAPH 2025, [arXiv 2504.12451](https://arxiv.org/abs/2504.12451v1)), Puppeteer ([arXiv 2508.10898](https://arxiv.org/abs/2508.10898v1)) et Anymate. **Non vérifié :** je n'ai pas trouvé comment ces noms sont prédits ni avec quelle précision.
+- Notre noteur appris, entraîné sur les noms pris comme étiquettes, suit déjà la voie de la littérature (SAMoR, rapport précédent). Les erreurs restantes sont des rigs atypiques, pour lesquels rien de ce qui a été lu ne promet mieux.
+
+## 3. Les options, de la moins chère à la plus chère
+
+| Option | Ce qu'elle fait | Coût | Ce qu'elle doit régler |
+|---|---|---|---|
+| **M. Mesure de tête** | Isole les points de l'enfant les plus proches des os de tête, et mesure sur cette zone la part perçue de chaque parent, le nombre de morceaux et l'épaisseur. Ajoute une planche zoomée sur les têtes. | Quelques heures, CPU | Savoir de quoi souffrent vraiment les têtes |
+| **A. Ancres de tête appariées** | Apparie les ancres de surface des articulations de tête des deux parents dans le repère de la tête (position mise à l'échelle de la tête, plus distance des latents, algorithme hongrois). L'enfant reçoit des ancres interpolées, positions et latents. Un seul champ est décodé au lieu de deux moyennés. | Une journée, sans entraînement, PC | Les traits homologues se rejoignent, un trait propre à un parent rétrécit au lieu de clignoter |
+| **B. Alignement d'échelle de la tête** | Avant la moyenne des logits, ajuste par une transformation affine la tête de chaque parent sur l'étendue de la tête de l'enfant (longueur du museau, largeur), au lieu d'une simple rotation. | Une demi-journée | Une version grossière de A, si les latents ne s'interpolent pas |
+| **C. SDEdit masqué sur la tête** | Bruite seulement les points de la tête, à la manière de RePaint, et les débruite avec `appendage_v1` sur le squelette fusionné, le corps restant fixe. Variante : le modèle de tête dense `head_trial3`. | Une journée, GPU local | Fondre ce qu'A laisse collé, sans toucher au corps |
+| **D. Correspondance précalculée par caractéristiques d'images** | Pour chaque parent de la bibliothèque, calcule une fois des caractéristiques à la Diff3F ou DenseMatcher sur sa tête. À la fusion, les points de tête s'apparient par ces caractéristiques et guident l'appariement des ancres. | Plusieurs jours, un modèle d'images sur le PC, stockage par parent | Les têtes très différentes (bec contre museau), où la géométrie seule se trompe |
+| **E. Têtes sans noms** | Les 43 couples restants : soit accepter, soit noter la tête sous plusieurs orientations et voter. | Une demi-journée par essai | Une dizaine de couples au mieux, d'après §1.1 |
+
+**Les risques :**
+- **Pour A.** Le décodeur lit les 3 ancres les plus proches de chaque articulation voisine. Des latents interpolés entre deux créatures peuvent tomber hors de ce qu'il connaît : l'échec du générateur de codes montre que les codes sont fragiles. A se juge donc sur la planche, contre la fusion actuelle.
+- **Pour C.** Le SDEdit global a montré qu'à t0 ≥ 0,7 on recopie la fusion, et qu'à t0 = 0 on perd l'identité. Sur une tête seule, la fenêtre utile est inconnue.
+
+## 4. Évaluer
+
+- **Une seule tête :** `eval_matching.py`, avec et sans les noms, comme aujourd'hui.
+- **Tête mêlée :**
+  - la part perçue de chaque parent sur la zone de tête (M), qui doit suivre le poids ;
+  - le nombre de morceaux de la tête, qui doit valoir 1 ;
+  - les traits fantômes : la part des points de tête dont le logit fusionné est proche de zéro alors que les parents sont nettement d'accord ou en désaccord.
+- **Contrôles :** aux poids 100/0 et 0/100, la tête de l'enfant doit être exactement celle du parent. A, B et C doivent garder cette propriété.
+- **Planche :** les 6 couples habituels, plus des couples choisis pour leurs têtes (chien × poule, souris × abeille, renard × fée, éléphant à trompe), avec un gros plan sur la tête.
+
+## Ce que j'en conclus (avis du rédacteur)
+
+- **La partie squelette est presque finie.** Les 43 couples restants sont des rigs atypiques, et la littérature lue ne promet rien de mieux que le noteur appris. Je ne recommande pas d'y passer plus de temps avant d'avoir traité la forme.
+- **La partie forme n'a jamais été attaquée, et la littérature dit pourquoi elle échoue** : moyenne sans correspondance. Notre auto-encodeur porte déjà, avec ses ancres de surface, l'outil de correspondance que DIF-Net et RegHead construisent. Je commencerais par M puis A. C n'interviendrait que si A laisse des raccords visibles, et D seulement si les têtes très différentes résistent.
+- **Hors sujet ici :** la netteté des visages (voile de surface, passe visage). Une tête bien mêlée mais floue restera floue. C'est l'affaire du modèle de surface, pas de la fusion.
+
+## Sources
+
+- 4Deform, CVPR 2025 : [arXiv 2502.20208](https://arxiv.org/html/2502.20208v1), [supplément](https://openaccess.thecvf.com/content/CVPR2025/supplemental/Sang_4Deform_Neural_Surface_CVPR_2025_supplemental.pdf)
+- Implicit Neural Surface Deformation with Explicit Velocity Fields, ICLR 2025 : [arXiv 2501.14038](https://arxiv.org/html/2501.14038v1)
+- FLOWING, NeurIPS 2025 : [diapositives](https://neurips.cc/media/neurips-2025/Slides/116569.pdf)
+- Volume Preserving Neural Shape Morphing, SGP 2025 : [PDF](https://perso.liris.cnrs.fr/jdigne/articles/buonomo25.pdf)
+- Deformed Implicit Field (DIF-Net), CVPR 2021 : [CVF](https://openaccess.thecvf.com/content/CVPR2021/html/Deng_Deformed_Implicit_Field_Modeling_3D_Shapes_With_Learned_Dense_Correspondence_CVPR_2021_paper.html)
+- Deep Implicit Templates : [arXiv 2011.14565](https://fugumt.com/fugumt/paper_check/2011.14565v2_enmode)
+- Diff3F, CVPR 2024 : [arXiv 2311.17024](https://arxiv.org/html/2311.17024v2), [projet](https://diff3f.github.io)
+- Neural Semantic Surface Maps, Eurographics 2024 : [diglib](https://diglib.eg.org/handle/10.1111/cgf15005), [arXiv 2309.04836](https://arxiv.org/abs/2309.04836v3)
+- DenseMatcher, ICLR 2025 : [arXiv 2412.05268](https://arxiv.org/abs/2412.05268)
+- Hierarchical Neural Semantic Representation, SIGGRAPH Asia 2025 : [arXiv 2509.17431](https://arxiv.org/abs/2509.17431)
+- RegHead, 2026 : [alphaXiv 2607.12206](https://www.alphaxiv.org/abs/2607.12206)
+- MorphAny3D, 2026 : [arXiv 2601.00204](https://arxiv.org/html/2601.00204)
+- Blended Point Cloud Diffusion, ICCV 2025 : [arXiv 2507.15399](https://arxiv.org/abs/2507.15399v1)
+- Muses, CVPR 2026 : [arXiv 2601.03256](https://arxiv.org/html/2601.03256v2)
+- DreamBeast : [arXiv 2409.08271](https://web3.arxiv.org/pdf/2409.08271)
+- UniRig, SIGGRAPH 2025 : [arXiv 2504.12451](https://arxiv.org/abs/2504.12451v1) ; Puppeteer : [arXiv 2508.10898](https://arxiv.org/abs/2508.10898v1)
+
+## 5. Résultats de la mesure M (2026-11-09)
+
+**Ce qui a été fait.**
+
+- **Les mesures** (`pipeline/head_measure.py`) :
+  - La zone de tête commence, pour chaque parent, à son os nommé « tête » le plus haut. S'il n'en nomme aucun, elle commence au bout de sa chaîne de tête. La zone de l'union part de l'os le plus profond au-dessus de ces débuts. Le cou est donc exclu, même chez la girafe dont la chaîne de tête comprend tout le cou, et une tête que le parent ne nomme pas n'est pas perdue.
+  - Les points de l'enfant les plus proches d'un os de cette zone forment sa tête.
+  - La tête de chaque parent est amenée rigidement sur l'os de tête de l'enfant (translation et rotation, sans changement d'échelle).
+- **Le script** (`scripts/head_plates.py`) :
+  - Il porte sur les 6 couples de la planche, aux poids 100/0, 80/20, 50/50, 20/80 et 0/100.
+  - Il mesure la fusion directe (32 768 points de surface) et le SDEdit à t0 = 0,3.
+  - La planche zoomée est `build/local_heads/heads.png`, les chiffres sont dans `heads.json`.
+
+**Résultats (moyennes sur les 6 couples).**
+
+| Poids du parent A | Part perçue de A, directe | Part de A, SDEdit 0,3 | Surface de seuil, directe | Écart à la tête la plus proche, directe / SDEdit |
+|---|---|---|---|---|
+| 100 % | 0,945 | 0,850 | 0,1 % | 0,013 / 0,038 |
+| 80 % | 0,833 | 0,777 | 7,7 % | 0,047 / 0,060 |
+| 50 % | 0,631 | 0,613 | 14,8 % | 0,089 / 0,099 |
+| 20 % | 0,335 | 0,338 | 9,0 % | 0,094 / 0,096 |
+| 0 % | 0,102 | 0,189 | 0,9 % | 0,027 / 0,055 |
+
+- Corrélation entre le poids et la part perçue de la tête : 0,922 en fusion directe, 0,917 avec le SDEdit. Sur toute la créature, elle valait 0,958 (§1.2 du rapport de fusion directe).
+- Contrôle aux poids extrêmes : la tête de l'enfant est reconnue à 0,92 en fusion directe, et à 0,83 seulement avec le SDEdit.
+
+**Lecture.**
+
+1. **La surface de seuil prévue en §1.2 existe bien.** En moyenne, 15 % de la surface de la tête à 50/50 se trouve là où un parent est franchement dedans et l'autre franchement dehors. Le maximum est de 43 % (girafe × poisson à 50/50), suivi de 30 % (rat × abeille à 80/20) et 23 % (éléphant × crocodile à 20/80). Sur la planche, ces têtes sont déchirées ou faites de pans à moitié présents.
+2. **Un second défaut n'était pas prévu : la petite tête est avalée.** Chez le chien × oiseau et le loup × fée, la surface de seuil reste faible (1 à 3 %), mais la tête de l'oiseau ou de la fée disparaît dans celle du chien ou du loup. À 50/50, la tête est perçue à 0,82 comme celle du chien, et encore à 0,59 à 20/80. La petite tête tient presque entièrement à l'intérieur de la grande, et la moyenne des champs la noie. Le parent A est souvent le plus gros, d'où la part de 0,63 pour A à 50/50 en moyenne.
+3. **Le SDEdit ne règle pas les têtes : il les efface.**
+   - Il rend la tête d'un seul tenant plus souvent (17 enfants sur 30, contre 1 sur 30), mais en la transformant en masse floue. Même à 100/0, la tête du chien perd son museau et ses oreilles : l'écart à la tête du parent triple (0,038 contre 0,013) et le contrôle tombe à 0,83.
+   - C'est cohérent avec la passe visage mise en pause : `appendage_v1` ne sait pas dessiner une tête nette.
+4. **Le nombre de morceaux ne discrimine rien.** Mesurée de la même façon, la tête des parents compte déjà 5,4 morceaux en moyenne (fines oreilles, bords de zone), contre 5,1 pour les enfants de la fusion directe. Je le garde dans le fichier de chiffres, mais je ne m'en sers pas comme critère.
+5. **Le contrôle à 0/100 n'est pas parfait** (0,90, écart de 0,027). Le squelette de l'union diffère un peu de celui du parent B (articulations virtuelles, os de A ramenés à leur point d'attache). C'est le plancher de la mesure, pas un défaut de fusion.
+
+**Ce que ça change pour les options.**
+
+- L'option A (ancres de tête appariées) vise exactement les deux défauts. Une ancre interpolée déplace un trait au lieu de le faire clignoter, ce qui supprime la surface de seuil. Les ancres de la petite tête sont appariées à celles de la grande au lieu d'être noyées dedans. Objectifs pour A :
+  - surface de seuil à 50/50 nettement sous 15 % ;
+  - part de A à 50/50 proche de 0,5 ;
+  - contrôle à 100/0 inchangé (0,945).
+- L'option C (SDEdit masqué sur la tête) perd de son intérêt : le modèle de corps efface les traits du visage.

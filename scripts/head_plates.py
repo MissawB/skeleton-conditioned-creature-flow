@@ -1,0 +1,231 @@
+"""
+Head of the chimeras alone (reports/État de l'art fusion des têtes.md, option M), on the recipes of the direct blend plate
+(scripts/field_blend_plates.py): for each couple and weight, the points of the child nearest to its head bones are
+compared with the head of each parent brought rigidly onto the child's head bone. Writes the perceived head share of each
+parent, the number of lumps of the head, the share of its surface standing where the parents firmly disagree (threshold
+surface of the blend), and a zoomed plate of the heads seen from the side and from the front.
+
+Usage: python scripts/head_plates.py --out build/local_heads/heads [--regenerate 0.3]
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
+import torch
+import yaml
+
+_device = "cuda" if torch.cuda.is_available() else "cpu"
+SHARE_POINTS = 4096          # head points kept for the Chamfer distances
+PIECE_POINTS = 1024          # head points the lumps are counted on: the count must not depend on how dense a cloud is
+
+
+def _subsample(points: np.ndarray, n: int, seed: int = 0) -> np.ndarray:
+    if len(points) <= n:
+        return points
+    return points[np.random.default_rng(seed).choice(len(points), n, replace=False)]
+
+
+def head_row(child_cloud, child, union, head, segment, parent_heads, parent_fns):
+    """Measures of one child's head: perceived shares, Chamfer distances, lumps, threshold share; None without a head."""
+    from pipeline.field_blend import warp_to_parent
+    from pipeline.head_measure import head_points, pieces, segment_transform, threshold_share
+    from scripts.chimera_n_plates import perceived_shares
+    from scripts.parts_plates import chamfer
+    if child_cloud is None:
+        return None, None
+    pts = head_points(child_cloud, child.joints, child.parents, head)
+    if len(pts) < 10:
+        return None, pts
+    attach, tip = segment
+    moved = [segment_transform(ph, union.pos[i][attach], union.pos[i][tip], child.joints[attach], child.joints[tip])
+             for i, ph in enumerate(parent_heads)]
+    gen = torch.from_numpy(_subsample(pts, SHARE_POINTS)).to(_device)
+    refs = [torch.from_numpy(_subsample(m, SHARE_POINTS)).float().to(_device) for m in moved]
+    row = {"head_points": int(len(pts)), "shares": perceived_shares(gen, refs).round(3).tolist(),
+           "chamfer": [round(chamfer(gen, r), 4) for r in refs], "pieces": pieces(_subsample(pts, PIECE_POINTS))}
+    if parent_fns is not None:
+        q = torch.from_numpy(pts).float().to(_device)
+        joints = torch.as_tensor(child.joints, dtype=torch.float32, device=_device)
+        parents = torch.as_tensor(child.parents, dtype=torch.long, device=_device)
+        logits = []
+        for i, fn in enumerate(parent_fns):
+            warped, bone = warp_to_parent(q, joints, parents, torch.as_tensor(union.pos[i], dtype=torch.float32, device=_device))
+            active = torch.as_tensor(union.role[i] != 0, device=_device)[bone]
+            with torch.no_grad():
+                value = fn(warped).float()
+            logits.append(torch.where(active, value, torch.zeros_like(value)).cpu().numpy())
+        row["threshold_share"] = round(threshold_share(np.stack(logits)), 4)
+    return row, pts
+
+
+def _draw_heads(rows: list, path: str) -> None:
+    """Two lines per couple, side (x, y) then front (z, y): the parents' heads, then the children's."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    width = max(len(r) for r in rows)
+    fig, axes = plt.subplots(2 * len(rows), width, figsize=(2.0 * width, 2.0 * 2 * len(rows)), squeeze=False)
+    for ax in axes.flat:
+        ax.axis("off")
+    for r, row in enumerate(rows):
+        for c, (title, pts) in enumerate(row):
+            for v, (a, b) in enumerate(((0, 1), (2, 1))):
+                ax = axes[2 * r + v, c]
+                if v == 0:
+                    ax.set_title(title, fontsize=7)
+                if pts is not None and len(pts):
+                    ax.scatter(pts[:, a], pts[:, b], s=0.3 * max(1.0, 4000 / len(pts)), c="k", linewidths=0)
+                    ax.set_aspect("equal")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default="configs/fields_trial14.yaml")
+    parser.add_argument("--checkpoint", default="checkpoints/fields_trial14/model_epoch_080.pt")
+    parser.add_argument("--couples-fields", default="data/cache/axl_fields_couples")
+    parser.add_argument("--resolution", type=int, default=256)
+    parser.add_argument("--points", type=int, default=32768, help="surface points of each parent and child")
+    parser.add_argument("--refine", type=int, default=50)
+    parser.add_argument("--refine-prior", type=float, default=1.0)
+    parser.add_argument("--regenerate", default=None, help="t0 values, comma separated: also measures the children "
+                        "regenerated by the body model from t0 (SDEdit)")
+    parser.add_argument("--body-config", default="configs/appendage_config.yaml")
+    parser.add_argument("--body-checkpoint", default="checkpoints/kaggle_s2/checkpoints/model_epoch_058.pt")
+    parser.add_argument("--out", required=True, help="prefix of the .png and .json outputs")
+    args = parser.parse_args()
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.config, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    d = cfg["data"]
+    from data.axl.chimera import ABSENT
+    from data.axl.chimera_n import fuse_n, union_skeleton
+    from data.axl.fields_dataset import FieldDataset, collate_fields
+    from models.bone_fields import refine_codes
+    from pipeline.field_blend import blended_logit
+    from pipeline.head_measure import head_points, head_segment, head_zone, parent_head_joints, pieces
+    from scripts.chimera_plates import COUPLES, skeleton_of
+    from scripts.eval_fields import field_surface
+    from scripts.field_blend_plates import PLATE_WEIGHTS, pick_recipes, regenerated_child
+    from scripts.train_fields import build_model
+    model = build_model(cfg).to(_device).eval()
+    model.load_state_dict(torch.load(args.checkpoint, map_location="cpu", weights_only=False)["model"])
+    for p in model.parameters():
+        p.requires_grad_(False)
+    sets = [FieldDataset(folder, d["cache_dir"], "test", num_surface=d["num_surface"]) for folder in (d["fields_dir"], args.couples_fields)]
+    ds = sets[0].axl
+    position = {items.uuid(n): (items, n) for items in sets for n in range(len(items))}
+    index = {str(u): k for k, u in enumerate(ds.uuids)}
+    groups = {u: str(ds.groups[index[u]]) for u in position}
+    couples, _ = pick_recipes(sorted(position), groups, COUPLES)
+    chunk = 65536 // max(model.anchors // 4, 1)
+    starts = [float(x) for x in args.regenerate.split(",")] if args.regenerate else []
+    if starts:
+        from data.axl.dataset import AXLDataset
+        from scripts.evaluate_axl import load_flow
+        with open(args.body_config, encoding="utf-8") as f:
+            body_cfg = yaml.safe_load(f)
+        b = body_cfg["data"]
+        body_ds = AXLDataset(b["cache_dir"], "test", num_points=8192, augment=False, appendages=b.get("appendages", False),
+                             oversample=b.get("oversample", 1.0))
+        body_index = {str(u): k for k, u in enumerate(body_ds.uuids)}
+        fm = load_flow(body_cfg, args.body_checkpoint, _device)
+    fields = {}
+
+    def field_of(uuid):
+        """(logit function of the parent, its surface cloud)."""
+        if uuid not in fields:
+            items, n = position[uuid]
+            np.random.seed(n)
+            batch = collate_fields([items[n]])
+            a = [batch[k].to(_device) for k in ("surface", "owners", "joints", "parents", "joint_mask")]
+            s, k, _ = items.items[n]
+            query = torch.from_numpy(items._rows(s, k, "query").astype(np.float32))[None].to(_device)
+            occ = torch.from_numpy(items._rows(s, k, "occ").astype(bool))[None].to(_device)
+            with torch.no_grad():
+                codes = refine_codes(model, model.encode(*a), a[2], a[3], a[4], query, occ, args.refine, prior=args.refine_prior)
+            fn = lambda q, c=codes, a=a: model.decode(c, a[2], a[3], a[4], q.to(_device)[None])[0]
+            with torch.no_grad():
+                cloud = field_surface(fn, a[2][0].cpu(), a[3][0].cpu(), args.resolution, num_points=args.points,
+                                      rng=np.random.default_rng(n), chunk=chunk)
+            fields[uuid] = (fn, cloud)
+        return fields[uuid]
+
+    plate, measures, saved = [], [], {}
+    for uuids in couples:
+        skeletons = [skeleton_of(ds, index[u]) for u in uuids]
+        union = union_skeleton(skeletons)
+        head = head_zone(union, skeletons)
+        segment = head_segment(union, head)
+        parent_fields = [field_of(u) for u in uuids]
+        if segment is None or any(f[1] is None for f in parent_fields):
+            print(uuids[0][:8], "skipped: head is the root or a parent has no surface", flush=True)
+            continue
+        paired = all(union.role[i][segment[0]] != ABSENT and union.role[i][segment[1]] != ABSENT for i in range(len(uuids)))
+        parent_heads = [head_points(f[1], s.joints, s.parents, parent_head_joints(union, i, head, s.parents))
+                        for i, (f, s) in enumerate(zip(parent_fields, skeletons))]
+        row = [(f"parent {u[:8]}", ph) for u, ph in zip(uuids, parent_heads)]
+        saved.update({f"{uuids[0][:8]}_parent{i}": ph for i, ph in enumerate(parent_heads)})
+        regen_rows = {t0: [("", None) for _ in uuids] for t0 in starts}
+        base = {"uuids": list(uuids), "head_paired": bool(paired), "parent_pieces": [pieces(_subsample(ph, PIECE_POINTS)) for ph in parent_heads],
+                "parent_head_points": [int(len(ph)) for ph in parent_heads]}
+        for w in [(x, 1 - x) for x in PLATE_WEIGHTS]:
+            child = fuse_n(skeletons, w, seed=0, union=union)
+            fn = lambda q, child=child: blended_logit([f[0] for f in parent_fields], q.to(_device), child, union)
+            with torch.no_grad():
+                cloud = field_surface(fn, torch.from_numpy(child.joints.astype(np.float32)),
+                                      torch.from_numpy(child.parents.astype(np.int64)), args.resolution,
+                                      num_points=args.points, rng=np.random.default_rng(0), chunk=chunk)
+            label = " / ".join(f"{round(100 * x)}" for x in w)
+            found, pts = head_row(cloud, child, union, head, segment, parent_heads, [f[0] for f in parent_fields])
+            row.append((label, pts))
+            if pts is not None:
+                saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_direct"] = pts
+            measures.append(dict(base, weights=list(w), method="direct", **(found or {"missing": True})))
+            print(uuids[0][:8], label, found, flush=True)
+            for t0 in starts:
+                regen = None
+                if cloud is not None:
+                    with torch.no_grad():
+                        regen = regenerated_child(fm, body_ds, [body_index[u] for u in uuids], child, w,
+                                                  cloud[np.random.default_rng(0).choice(len(cloud), 8192, replace=False)],
+                                                  t0, 0, _device)
+                found, pts = head_row(regen, child, union, head, segment, parent_heads, None)
+                regen_rows[t0].append((f"{label} t0 {t0:g}", pts))
+                if pts is not None:
+                    saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_sdedit{t0:g}"] = pts
+                measures.append(dict(base, weights=list(w), method=f"sdedit {t0:g}", **(found or {"missing": True})))
+                print(uuids[0][:8], label, f"t0 {t0:g}", found, flush=True)
+        plate.append(row)
+        plate.extend(regen_rows[t0] for t0 in starts)
+        _draw_heads(plate, f"{args.out}.png")
+    np.savez_compressed(f"{args.out}_heads.npz", **saved)
+    summary = {}
+    for method in sorted({m["method"] for m in measures}):
+        rows = [m for m in measures if m["method"] == method and "shares" in m]
+        weights = np.array([x for m in rows for x in m["weights"]])
+        shares = np.array([x for m in rows for x in m["shares"]])
+        ends = [m for m in rows if max(m["weights"]) == 1.0]
+        summary[method] = {
+            "children": len(rows),
+            "missing": sum(1 for m in measures if m["method"] == method and "shares" not in m),
+            "head_share_correlation": float(np.corrcoef(weights, shares)[0, 1]) if len(rows) > 1 else None,
+            "control_share": float(np.mean([m["shares"][int(np.argmax(m["weights"]))] for m in ends])) if ends else None,
+            "one_piece": f"{sum(m['pieces'] == 1 for m in rows)}/{len(rows)}",
+            "mean_pieces": float(np.mean([m["pieces"] for m in rows])) if rows else None,
+            "mixed_threshold_share": float(np.mean([m["threshold_share"] for m in rows if "threshold_share" in m and max(m["weights"]) < 1]))
+            if any("threshold_share" in m for m in rows) else None,
+            "parent_mean_pieces": float(np.mean([x for m in rows for x in m["parent_pieces"]])) if rows else None,
+        }
+    with open(f"{args.out}.json", "w", encoding="utf-8") as f:
+        json.dump({"summary": summary, "measures": measures}, f, indent=1)
+    print(json.dumps(summary, indent=1), flush=True)
+
+
+if __name__ == "__main__":
+    main()

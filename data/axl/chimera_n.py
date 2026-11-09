@@ -62,13 +62,8 @@ def union_skeleton(parents: list) -> Union:
     return u
 
 
-def parts_of(u: Union) -> tuple:
-    """
-    Part id of each joint, and each part's mirror part (itself if none). The body is the path of chains from the root to
-    the head (data.axl.chimera.head_chain: the named head, else the end, off the ground and not an appendage, with the
-    largest x + y); the head part is everything hanging from the path's last chain; every other subtree hanging from the
-    path is a part of its own.
-    """
+def _head_of(u: Union) -> tuple:
+    """(chains of the union, the head chain as parts_of takes it)."""
     skel = Skeleton(u.reference, u.parents, u.appendage, u.region)
     chains = split_chains(u.parents)
     feats = chain_features(skel, chains)
@@ -79,6 +74,30 @@ def parts_of(u: Union) -> tuple:
     siblings = [k for k in kids[chains[head].parent] if k != head] if chains[head].parent >= 0 else []
     if not kids[head] and any(not kids[k] and not feats[k]["ground"] for k in siblings):
         head = chains[head].parent
+    return chains, head
+
+
+def head_joints(u: Union) -> np.ndarray:
+    """(K,) bool: the head chain of the union (as parts_of takes it) and every joint hanging below it."""
+    chains, head = _head_of(u)
+    children = _children(u.parents)
+    out = np.zeros(len(u.parents), bool)
+    stack = [int(chains[head].nodes[0])]
+    while stack:
+        j = stack.pop()
+        out[j] = True
+        stack.extend(children[j])
+    return out
+
+
+def parts_of(u: Union) -> tuple:
+    """
+    Part id of each joint, and each part's mirror part (itself if none). The body is the path of chains from the root to
+    the head (data.axl.chimera.head_chain: the named head, else the end, off the ground and not an appendage, with the
+    largest x + y); the head part is everything hanging from the path's last chain; every other subtree hanging from the
+    path is a part of its own.
+    """
+    chains, head = _head_of(u)
     path, c = [], head
     while c >= 0:
         path.append(c)
