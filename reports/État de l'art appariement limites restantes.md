@@ -245,6 +245,27 @@ Tous groupes confondus, sans les noms : membres avant 514 → 527 sur 561, arri�
 
 **Limite.** Le chien jouet des tests a des pattes de 2 articulations, bien moins que les rigs d'apprentissage. Le modèle ne lui donne que 21 à 23 % de chances d'avant pour ses pattes avant, contre 0 % pour ses pattes arrière : le classement est juste, la certitude faible. Le test vérifie ce classement, pas la classe gagnante.
 
+## 9. Pattes de thorax sans noms, et un choix en attente (2026-11-09, commit 5e11685)
+
+**Diagnostic.** Sans les noms, les pattes d'un thorax partagé sont appariées 56 fois sur 136, contre 118 avec. Environ la moitié des pertes vient d'une tête mal choisie. Pour l'autre moitié, la tête est bonne, mais la paire juste coûte trop cher. Le thorax porte toutes ses pattes depuis un même point. Quand les pattes avant de l'autre parent ne touchent pas le sol, elles n'ont pas de rang de pied, et l'appariement compare alors des positions d'accroche que le thorax ne peut pas donner. S'y ajoutent une direction et un contact au sol différents.
+
+**Essayé puis écarté.**
+
+- Classer aussi les membres latéraux qui ne touchent pas le sol : sans les noms, membres avant 290 → 286 et conflits 68 → 74. Ailes et bras faussent le rang.
+- Comparer la position absolue des pieds quand un rang manque : aucun effet.
+- Doubler le poids des régions devinées (réglé sur des couples du jeu d'entraînement, grâce à `eval_matching --split train`). Sur le test, les animaux gagnent, mais trois tests sur des rigs jouets échouent : le modèle devine mal le chien jouet, dont les pattes n'ont que 2 os, et le poids double son erreur.
+
+**Correction gardée.** `_limb_cost` ne plafonne plus le coût à zéro par le bas. Avec un bonus de région, deux paires de formes différentes tombaient toutes deux à zéro, et l'affectation pouvait croiser les membres. Un rig fusionné avec lui-même en était l'exemple. Sans les noms : membres arrière 369 → 375, queues 32 → 33. Avec les noms, rien ne change.
+
+**Option en attente de décision : modèle entraîné aussi sur des rigs simplifiés.** `train_limb_model.py --decimate` ajoute une copie de chaque rig où chaque chaîne ne garde que ses deux bouts. Le modèle (non commité, `build/limb_model_dec.json`) lit alors bien les rigs simples : le chien jouet a ses pattes avant à 83–86 % avant. Avec un poids de 2, sur les mêmes 300 couples d'animaux sans les noms :
+
+| Sans les noms | Membres avant | Membres arrière | Thorax partagé | Régions en conflit |
+|---|---|---|---|---|
+| Commité (5e11685) | 290/393 | 375/455 | 57/136 | 68 |
+| Rigs simplifiés, poids 2 | **313/393** | **387/455** | **73/136** | **44** |
+
+Mais ce modèle lit les ailes horizontales de l'oiseau des tests comme des membres avant (85–89 %), qui s'apparient donc aux pattes avant du chien. `test_match_bird_wings_stay_unmatched` et `test_fuse_unmatched_part_shrinks_to_its_attach` exigent l'inverse : les ailes restent à part et rétrécissent selon leur poids. Anatomiquement, c'est défendable, l'aile étant un membre antérieur. Mais c'est un choix sur ce que doit devenir une chimère chien × oiseau, pas un détail technique.
+
 ## Sources
 
 - Recognition of shapes by editing their shock graphs (Sebastian, Klein, Kimia, TPAMI 2004) — [PDF](https://typeset.io/pdf/recognition-of-shapes-by-editing-shock-graphs-3xl41436tg.pdf), [cours de Princeton sur les opérations](https://www.cs.princeton.edu/courses/archive/fall03/cs597D/lectures/topological.pdf)
