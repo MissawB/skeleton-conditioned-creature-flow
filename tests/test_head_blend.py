@@ -158,3 +158,39 @@ def test_child_head_joint_keeps_its_parent_frame_when_the_neck_moves():
     head_a = logit_a[near_a == 3]
     head_c = logit_c[near_c == 3]
     assert len(head_a) == 2 and torch.allclose(head_c, head_a, atol=1e-4)
+
+
+def test_balanced_pairs_share_each_anchor_fairly():
+    from pipeline.head_blend import balanced_pairs
+    xa = np.array([[0.0, 0, 0], [0.1, 0, 0], [0.2, 0, 0], [0.3, 0, 0]])
+    xb = np.array([[0.0, 0, 0], [5.0, 0, 0]])                      # nearest pairing would send all of a to b[0]
+    ia, ib, side = balanced_pairs(xa, xb)
+    a_side = side == 0
+    assert np.bincount(ib[a_side], minlength=2).tolist() == [2, 2]
+    assert sorted(ia[a_side].tolist()) == [0, 1, 2, 3] and sorted(ib[~a_side].tolist()) == [0, 1]
+    assert len(set(ia[~a_side].tolist())) == 2                       # the two anchors of b take distinct partners
+
+
+def _two_sets():
+    joints, parents, mask = _dog_tensors()
+    batch = (joints[None], parents[None], mask[None])
+    return [head_anchor_set(_codes(0), *batch, HEAD), head_anchor_set(_codes(1), *batch, HEAD)]
+
+
+def test_kept_latents_stay_those_of_the_anchor_own_head():
+    sets = _two_sets()
+    segment = (DOG_JOINTS[1], DOG_JOINTS[3])
+    _, (position, latents) = child_head_codes(sets, np.array([0.5, 0.5]), [segment, segment], segment, DOG_JOINTS,
+                                              DOG_PARENTS, HEAD, [np.arange(14), np.arange(14)], latents="keep")
+    held = (position[0].abs() < FAR_ANCHOR / 2).all(-1)
+    got = latents[0][held]
+    pool = torch.cat([sets[0]["latent"], sets[1]["latent"]])
+    assert all(torch.isclose(pool, row).all(-1).any() for row in got)
+
+
+def test_heavier_codes_come_from_the_heavier_parent():
+    sets = _two_sets()
+    segment = (DOG_JOINTS[1], DOG_JOINTS[3])
+    codes, _ = child_head_codes(sets, np.array([0.3, 0.7]), [segment, segment], segment, DOG_JOINTS, DOG_PARENTS, HEAD,
+                                [np.arange(14), np.arange(14)], codes_from="heavier")
+    assert torch.allclose(codes[0, 2], sets[1]["code"][2]) and torch.allclose(codes[0, 3], sets[1]["code"][3])

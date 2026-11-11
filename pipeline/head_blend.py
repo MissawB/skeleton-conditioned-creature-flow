@@ -55,6 +55,27 @@ def nearest_pairs(xa: np.ndarray, xb: np.ndarray) -> tuple:
     return ia, ib, side
 
 
+def balanced_pairs(xa: np.ndarray, xb: np.ndarray) -> tuple:
+    """
+    Pairs as nearest_pairs, but balanced: the anchors of a are assigned to those of b at the least total distance,
+    each anchor of b taking at most ceil(len(a) / len(b)) of them, and likewise from b to a. A small head's anchors
+    share the big head out instead of all falling on its nearest anchors.
+    """
+    from scipy.optimize import linear_sum_assignment
+    d = np.linalg.norm(xa[:, None] - xb[None], axis=-1)
+
+    def assign(cost):
+        reps = int(np.ceil(cost.shape[0] / cost.shape[1]))
+        rows, cols = linear_sum_assignment(np.tile(cost, (1, reps)))
+        partner = np.empty(cost.shape[0], int)
+        partner[rows] = cols % cost.shape[1]
+        return partner
+    ia = np.concatenate([np.arange(len(xa)), assign(d.T)])
+    ib = np.concatenate([assign(d), np.arange(len(xb))])
+    side = np.concatenate([np.zeros(len(xa), int), np.ones(len(xb), int)])
+    return ia, ib, side
+
+
 def head_anchor_set(codes, joints, parents, joint_mask, head: np.ndarray) -> dict:
     """The anchors of the head joints of one parent (codes: the model's (codes (1,J,C), (positions, latents))):
     world positions (M,3), latents (M,D), source joint (M,), and the joints' codes."""
@@ -68,7 +89,8 @@ def head_anchor_set(codes, joints, parents, joint_mask, head: np.ndarray) -> dic
 
 def child_head_codes(sets: list, w: np.ndarray, segments: list, child_segment: tuple, child_joints: np.ndarray,
                      child_parents: np.ndarray, child_mask: np.ndarray, holder: list, empty_code=None,
-                     frame_mask: np.ndarray = None, with_frames: bool = False) -> tuple:
+                     frame_mask: np.ndarray = None, with_frames: bool = False, pairing: str = "nearest",
+                     latents: str = "mix", codes_from: str = "mix") -> tuple:
     """
     (codes (1,K,C), (positions (1,K,S,3), latents (1,K,S,D))) of the child's head: the anchors of the two parents' heads
     (sets, from head_anchor_set) brought onto the child's head bone (segments: each parent's (attach, tip) positions,
@@ -79,18 +101,25 @@ def child_head_codes(sets: list, w: np.ndarray, segments: list, child_segment: t
     are put in the frames built from frame_mask (default child_mask), except that a head joint holding parents' joints
     takes their frames, turned as the head bone and mixed by the weights: a joint the fusion inserted above it must not
     change the head's scale. with_frames also returns these frames (batched), for the decoder's frames argument.
+    Variants: pairing "balanced" (balanced_pairs) instead of "nearest"; latents "keep" (each anchor keeps the latent of
+    its own head, only its position moves) instead of "mix"; codes_from "heavier" (each joint takes the code of the
+    heavier parent holding anchors there) instead of "mix".
     """
     device = sets[0]["world"].device
     moved = []
     for s, (a, b) in zip(sets, segments):
         x = segment_transform(s["world"].double().cpu().numpy(), a, b, *child_segment)
         moved.append(torch.as_tensor(x, dtype=torch.float32, device=device))
-    ia, ib, side = nearest_pairs(moved[0].cpu().numpy(), moved[1].cpu().numpy())
+    ia, ib, side = (balanced_pairs if pairing == "balanced" else nearest_pairs)(moved[0].cpu().numpy(), moved[1].cpu().numpy())
     keep = np.isin(side, np.flatnonzero(np.asarray(w) > 0))
     ia, ib, side = ia[keep], ib[keep], side[keep]
     w0, w1 = float(w[0]), float(w[1])
     world = w0 * moved[0][ia] + w1 * moved[1][ib]
-    latent = w0 * sets[0]["latent"][ia] + w1 * sets[1]["latent"][ib]
+    if latents == "keep":
+        own = torch.as_tensor(side, device=device)[:, None] == 0
+        latent = torch.where(own, sets[0]["latent"][ia], sets[1]["latent"][ib])
+    else:
+        latent = w0 * sets[0]["latent"][ia] + w1 * sets[1]["latent"][ib]
     joints = torch.as_tensor(child_joints, dtype=torch.float32, device=device)
     parents = torch.as_tensor(child_parents, dtype=torch.long, device=device)
     mask = torch.as_tensor(child_mask, device=device)
@@ -132,7 +161,10 @@ def child_head_codes(sets: list, w: np.ndarray, segments: list, child_segment: t
         for i, (s, idx) in enumerate(((sets[0], ia), (sets[1], ib))):
             if float(w[i]) > 0:
                 held = s["joint"][idx][rows] if rows.any() else s["joint"][idx]
-                parts.append(float(w[i]) * s["code"][torch.mode(held).values])
-        codes[k] = sum(parts) / sum(float(x) for x in w if x > 0)
+                parts.append((float(w[i]), s["code"][torch.mode(held).values]))
+        if codes_from == "heavier":
+            codes[k] = max(parts, key=lambda p: p[0])[1]
+        else:
+            codes[k] = sum(x * c for x, c in parts) / sum(x for x, _ in parts)
     out = (codes[None], (positions[None], latents[None]))
     return (out, (origin[None], rot[None], scale[None])) if with_frames else out

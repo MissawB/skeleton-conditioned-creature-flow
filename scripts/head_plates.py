@@ -18,6 +18,13 @@ import torch
 import yaml
 
 _device = "cuda" if torch.cuda.is_available() else "cpu"
+VARIANTS = {             # options of pipeline.head_blend.child_head_codes for each --anchor-variants name
+    "base": {},
+    "keep": {"latents": "keep"},
+    "balanced": {"pairing": "balanced"},
+    "heavier": {"codes_from": "heavier"},
+    "all": {"latents": "keep", "pairing": "balanced", "codes_from": "heavier"},
+}
 SHARE_POINTS = 4096          # head points kept for the Chamfer distances
 PIECE_POINTS = 1024          # head points the lumps are counted on: the count must not depend on how dense a cloud is
 
@@ -79,7 +86,7 @@ def anchor_set(field, skel, union, i: int, head: np.ndarray) -> dict:
 
 
 def anchor_logit(model, sets: list, child, union, head: np.ndarray, segment: tuple, blend_fn, parent_fields: list,
-                 parent_heads: list):
+                 parent_heads: list, variant: dict = None):
     """
     Logit function of the child: queries whose nearest bone is a head bone read the soft maximum (the decoder's own
     rule over neighbour joints) of the head decoded from the matched anchors (pipeline.head_blend.child_head_codes) and
@@ -98,7 +105,8 @@ def anchor_logit(model, sets: list, child, union, head: np.ndarray, segment: tup
     mask = head & present
     codes, head_frames = child_head_codes(sets, w, [(union.pos[i][attach], union.pos[i][tip]) for i in range(len(sets))],
                              (child.joints[attach], child.joints[tip]), child.joints, child.parents, mask,
-                             [s["holder"] for s in sets], empty_code=model.empty_code, frame_mask=present, with_frames=True)
+                             [s["holder"] for s in sets], empty_code=model.empty_code, frame_mask=present, with_frames=True,
+                                          **(variant or {}))
     joints = torch.as_tensor(child.joints, dtype=torch.float32, device=_device)
     parents = torch.as_tensor(child.parents, dtype=torch.long, device=_device)
     head_mask = torch.as_tensor(mask, device=_device)
@@ -171,6 +179,7 @@ def main():
     parser.add_argument("--couples", type=int, default=None, help="only the first couples (a quick check)")
     parser.add_argument("--anchors", action="store_true", help="also measures the children whose head is decoded from "
                         "the matched anchors of the parents' heads (pipeline.head_blend)")
+    parser.add_argument("--anchor-variants", default="base", help="comma separated names of VARIANTS measured with --anchors")
     parser.add_argument("--out", required=True, help="prefix of the .png and .json outputs")
     args = parser.parse_args()
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
@@ -247,7 +256,8 @@ def main():
         row = [(f"parent {u[:8]}", ph) for u, ph in zip(uuids, parent_heads)]
         saved.update({f"{uuids[0][:8]}_parent{i}": ph for i, ph in enumerate(parent_heads)})
         regen_rows = {t0: [("", None) for _ in uuids] for t0 in starts}
-        anchor_row = [("", None) for _ in uuids]
+        variants = args.anchor_variants.split(",") if args.anchors else []
+        anchor_rows = {v: [("", None) for _ in uuids] for v in variants}
         if args.anchors:
             anchor_sets = [anchor_set(f, s, union, i, head) for i, (f, s) in enumerate(zip(parent_fields, skeletons))]
             head_masks = [parent_head_joints(union, i, head, s.parents) for i, s in enumerate(skeletons)]
@@ -267,18 +277,18 @@ def main():
                 saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_direct"] = pts
             measures.append(dict(base, weights=list(w), method="direct", **(found or {"missing": True})))
             print(uuids[0][:8], label, found, flush=True)
-            if args.anchors:
-                head_fn = anchor_logit(model, anchor_sets, child, union, head, segment, fn, parent_fields, head_masks)
+            for v in variants:
+                head_fn = anchor_logit(model, anchor_sets, child, union, head, segment, fn, parent_fields, head_masks, VARIANTS[v])
                 with torch.no_grad():
                     mixed = field_surface(head_fn, torch.from_numpy(child.joints.astype(np.float32)),
                                           torch.from_numpy(child.parents.astype(np.int64)), args.resolution,
                                           num_points=args.points, rng=np.random.default_rng(0), chunk=chunk)
                 found, pts = head_row(mixed, child, union, head, segment, parent_heads, None)
-                anchor_row.append((f"{label} ancres", pts))
+                anchor_rows[v].append((f"{label} {v}", pts))
                 if pts is not None:
-                    saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_anchors"] = pts
-                measures.append(dict(base, weights=list(w), method="anchors", **(found or {"missing": True})))
-                print(uuids[0][:8], label, "anchors", found, flush=True)
+                    saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_anchors_{v}"] = pts
+                measures.append(dict(base, weights=list(w), method=f"anchors {v}", **(found or {"missing": True})))
+                print(uuids[0][:8], label, "anchors", v, found, flush=True)
             for t0 in starts:
                 regen = None
                 if cloud is not None:
@@ -293,8 +303,7 @@ def main():
                 measures.append(dict(base, weights=list(w), method=f"sdedit {t0:g}", **(found or {"missing": True})))
                 print(uuids[0][:8], label, f"t0 {t0:g}", found, flush=True)
         plate.append(row)
-        if args.anchors:
-            plate.append(anchor_row)
+        plate.extend(anchor_rows[v] for v in variants)
         plate.extend(regen_rows[t0] for t0 in starts)
         _draw_heads(plate, f"{args.out}.png")
     np.savez_compressed(f"{args.out}_heads.npz", **saved)
