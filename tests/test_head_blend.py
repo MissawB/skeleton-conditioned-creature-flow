@@ -194,3 +194,26 @@ def test_heavier_codes_come_from_the_heavier_parent():
     codes, _ = child_head_codes(sets, np.array([0.3, 0.7]), [segment, segment], segment, DOG_JOINTS, DOG_PARENTS, HEAD,
                                 [np.arange(14), np.arange(14)], codes_from="heavier")
     assert torch.allclose(codes[0, 2], sets[1]["code"][2]) and torch.allclose(codes[0, 3], sets[1]["code"][3])
+
+
+def test_weighted_pick_takes_each_side_by_its_weight_and_one_head_worth():
+    from pipeline.head_blend import weighted_pick
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(30, 3))
+    side = np.array([0] * 20 + [1] * 10)
+    keep = weighted_pick(x, side, np.array([0.8, 0.2]), sizes=(20, 10))
+    total = round(0.8 * 20 + 0.2 * 10)                               # 18: one head's worth, between the two sizes
+    assert len(keep) == total and len(set(keep.tolist())) == total
+    assert int((side[keep] == 0).sum()) == round(0.8 * total)        # 14 from the heavier side, 4 from the other
+    full = weighted_pick(x, side, np.array([1.0, 0.0]), sizes=(20, 10))
+    assert sorted(full.tolist()) == list(range(20))                  # at 100/0 every anchor of the parent
+
+
+def test_weighted_counts_give_the_child_one_head_worth_of_anchors():
+    sets = _two_sets()
+    segment = (DOG_JOINTS[1], DOG_JOINTS[3])
+    ma, mb = len(sets[0]["world"]), len(sets[1]["world"])
+    _, (position, _) = child_head_codes(sets, np.array([0.5, 0.5]), [segment, segment], segment, DOG_JOINTS,
+                                        DOG_PARENTS, HEAD, [np.arange(14), np.arange(14)], counts="weighted")
+    held = (position[0].abs() < FAR_ANCHOR / 2).all(-1)
+    assert int(held.sum()) == round(0.5 * ma + 0.5 * mb)

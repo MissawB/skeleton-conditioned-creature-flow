@@ -24,6 +24,8 @@ VARIANTS = {             # options of pipeline.head_blend.child_head_codes for e
     "balanced": {"pairing": "balanced"},
     "heavier": {"codes_from": "heavier"},
     "all": {"latents": "keep", "pairing": "balanced", "codes_from": "heavier"},
+    "weighted": {"counts": "weighted"},
+    "weighted_balanced": {"counts": "weighted", "pairing": "balanced"},
 }
 SHARE_POINTS = 4096          # head points kept for the Chamfer distances
 PIECE_POINTS = 1024          # head points the lumps are counted on: the count must not depend on how dense a cloud is

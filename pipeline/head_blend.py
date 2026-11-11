@@ -76,6 +76,34 @@ def balanced_pairs(xa: np.ndarray, xb: np.ndarray) -> tuple:
     return ia, ib, side
 
 
+def weighted_pick(x: np.ndarray, side: np.ndarray, w: np.ndarray, sizes: tuple) -> np.ndarray:
+    """
+    Indices of the pairs the child keeps (x: (P,3) interpolated positions, side: (P,) head each pair comes from):
+    one head's worth of anchors, round(w0 * size0 + w1 * size1), taken from each side by its weight, each side's
+    share spread over its pairs by farthest point sampling. Without it the bigger head brings most of the pairs
+    whatever its weight, and a small head loses even as the heavier parent.
+    """
+    total = int(round(float(w[0]) * sizes[0] + float(w[1]) * sizes[1]))
+    want = [int(round(float(w[0]) * total))]
+    want.append(total - want[0])
+    keep = []
+    for s in (0, 1):
+        idx = np.flatnonzero(side == s)
+        n = min(want[s], len(idx))
+        if n == len(idx):
+            keep.append(idx)
+            continue
+        if n <= 0:
+            continue
+        chosen = [0]
+        d = np.linalg.norm(x[idx] - x[idx[0]], axis=-1)
+        for _ in range(n - 1):
+            chosen.append(int(d.argmax()))
+            d = np.minimum(d, np.linalg.norm(x[idx] - x[idx[chosen[-1]]], axis=-1))
+        keep.append(idx[chosen])
+    return np.concatenate(keep) if keep else np.zeros(0, int)
+
+
 def head_anchor_set(codes, joints, parents, joint_mask, head: np.ndarray) -> dict:
     """The anchors of the head joints of one parent (codes: the model's (codes (1,J,C), (positions, latents))):
     world positions (M,3), latents (M,D), source joint (M,), and the joints' codes."""
@@ -90,7 +118,7 @@ def head_anchor_set(codes, joints, parents, joint_mask, head: np.ndarray) -> dic
 def child_head_codes(sets: list, w: np.ndarray, segments: list, child_segment: tuple, child_joints: np.ndarray,
                      child_parents: np.ndarray, child_mask: np.ndarray, holder: list, empty_code=None,
                      frame_mask: np.ndarray = None, with_frames: bool = False, pairing: str = "nearest",
-                     latents: str = "mix", codes_from: str = "mix") -> tuple:
+                     latents: str = "mix", codes_from: str = "mix", counts: str = "pairs") -> tuple:
     """
     (codes (1,K,C), (positions (1,K,S,3), latents (1,K,S,D))) of the child's head: the anchors of the two parents' heads
     (sets, from head_anchor_set) brought onto the child's head bone (segments: each parent's (attach, tip) positions,
@@ -103,7 +131,8 @@ def child_head_codes(sets: list, w: np.ndarray, segments: list, child_segment: t
     change the head's scale. with_frames also returns these frames (batched), for the decoder's frames argument.
     Variants: pairing "balanced" (balanced_pairs) instead of "nearest"; latents "keep" (each anchor keeps the latent of
     its own head, only its position moves) instead of "mix"; codes_from "heavier" (each joint takes the code of the
-    heavier parent holding anchors there) instead of "mix".
+    heavier parent holding anchors there) instead of "mix"; counts "weighted" (weighted_pick: one head's worth of
+    anchors, each side by its weight) instead of "pairs" (one pair per anchor of each head).
     """
     device = sets[0]["world"].device
     moved = []
@@ -114,6 +143,10 @@ def child_head_codes(sets: list, w: np.ndarray, segments: list, child_segment: t
     keep = np.isin(side, np.flatnonzero(np.asarray(w) > 0))
     ia, ib, side = ia[keep], ib[keep], side[keep]
     w0, w1 = float(w[0]), float(w[1])
+    if counts == "weighted":
+        x = (w0 * moved[0][ia] + w1 * moved[1][ib]).cpu().numpy()
+        pick = weighted_pick(x, side, w, (len(moved[0]), len(moved[1])))
+        ia, ib, side = ia[pick], ib[pick], side[pick]
     world = w0 * moved[0][ia] + w1 * moved[1][ib]
     if latents == "keep":
         own = torch.as_tensor(side, device=device)[:, None] == 0
