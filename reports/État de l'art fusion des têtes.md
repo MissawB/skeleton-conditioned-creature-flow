@@ -246,3 +246,45 @@ Corrélation entre le poids et la part de la tête : 0,927 avec les ancres, cont
   - (a) interpoler seulement les positions, chaque ancre gardant le latent de sa tête d'origine ;
   - (b) un appariement équilibré par transport optimal (une ancre ne reçoit pas plus que sa part) au lieu du plus proche ;
   - (c) le code de chaque articulation pris chez le parent le plus lourd plutôt que moyenné.
+
+## 7. Résultats des variantes des ancres (2026-11-11, commit 6657024, Kaggle v9)
+
+Il y a cinq versions des ancres :
+- **base** : celle du §6 ;
+- **(a) keep** : seules les positions sont interpolées, chaque ancre garde le latent de sa tête ;
+- **(b) balanced** : l'appariement est équilibré ;
+- **(c) heavier** : chaque articulation prend le code du parent le plus lourd ;
+- **all** : (a), (b) et (c) réunies.
+
+Elles sont mesurées sur les mêmes 6 couples × 5 poids que la fusion directe, en 2 h 20 de GPU. Les sorties sont dans `build/kaggle_heads_variants/out/heads_variants/` : `heads.json`, `heads.png` et `heads_heads.npz`.
+
+| Méthode | Corrélation poids / part | Contrôle | Écart moyen \|part − poids\| à 20, 50, 80 % | Biais de la plus petite tête | Grumeaux (parents : 4,9) |
+|---|---|---|---|---|---|
+| directe | 0,922 | 0,921 | 0,123 | −0,104 | 4,8 |
+| base | **0,927** | 0,925 | **0,121** | **−0,088** | 5,5 |
+| (a) keep | 0,916 | 0,925 | 0,132 | −0,124 | 4,9 |
+| (b) balanced | 0,920 | 0,925 | 0,125 | −0,092 | 5,1 |
+| (c) heavier | 0,921 | 0,925 | 0,125 | −0,095 | 5,1 |
+| all | 0,923 | 0,925 | 0,126 | −0,117 | 5,2 |
+
+Le biais de la plus petite tête est sa part moins son poids, en moyenne. Une valeur négative veut dire qu'elle est sous-représentée. Les contrôles sont exacts partout : les variantes ne changent rien quand l'un des parents pèse 0.
+
+**Couple par couple** (part du premier parent ; base → variante) :
+- **Rat × abeille, (a) rend sa part au rat.** À 80/20, sa part passe de 0,63 à 0,84, et à 50/50 de 0,43 à 0,55. C'est la seule amélioration nette d'une variante.
+- **(a) avale davantage la petite tête.** Au chien × oiseau à 50/50, la part de l'oiseau tombe de 0,27 à 0,23. Au mouton × serpent de mer à 80/20, la part du mouton tombe de 0,58 à 0,49.
+- **(b) maximise la part de l'oiseau sans unifier la tête.** Au chien × oiseau à 20/80, l'oiseau atteint 0,80, mais la tête se coupe en 13 morceaux.
+- **(c) ne se distingue pas de la base.**
+- **Sur la planche, les cinq versions se ressemblent.** Les replis de l'éléphant × crocodile et les grumeaux du mouton × serpent de mer restent dans toutes les variantes, et la cuvette du chien × oiseau à 20/80 aussi.
+
+**Un défaut que la base partage avec les variantes : la petite tête perd quand elle est la plus lourde.**
+- Le mouton n'a que 843 points de tête, contre 12 104 pour le serpent de mer. À 80/20 pour le mouton, sa part vaut 0,79 en fusion directe, mais seulement 0,49 à 0,58 avec les ancres.
+- L'enfant reçoit une paire par ancre de chaque tête, donc la grande tête, qui a beaucoup plus d'ancres, fournit la plupart des paires, quel que soit le poids. L'appariement équilibré répartit mieux les partenaires, mais ne change pas ce compte.
+
+**Ce que j'en conclus.**
+- **Aucune des trois causes supposées au §6 n'est la bonne.** Ni les latents mélangés, ni l'appariement plusieurs-à-un, ni les codes moyennés n'expliquent les replis et les grumeaux : les enlever ne les fait pas disparaître. La base reste la meilleure version, de peu.
+- **Hypothèse restante 1 : la configuration d'ancres.** Le décodeur n'a jamais vu de configuration d'ancres interpolée. Le nombre et la densité des ancres changent, et leur disposition ne ressemble à aucune tête du jeu d'entraînement.
+- **Hypothèse restante 2 : le nombre de paires par côté.** Le défaut du mouton vient de ce qu'aucun côté n'a un nombre de paires proportionnel à son poids.
+- **Pistes, de la moins chère à la plus chère :**
+  - (d) tirer pour l'enfant autant d'ancres qu'une tête en a, prises de chaque côté au prorata du poids. Le défaut du mouton devrait disparaître, et la densité rester celle d'une vraie tête.
+  - (e) affiner le décodeur sur des configurations d'ancres interpolées entre deux têtes. Le décodeur apprendrait ces configurations au lieu de les découvrir à l'inférence.
+  - Passer à la régénération de la tête seule (option B du §3).
