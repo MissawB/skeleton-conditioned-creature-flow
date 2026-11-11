@@ -1,0 +1,160 @@
+import numpy as np
+import torch
+
+from models.bone_fields import FAR_ANCHOR, BoneFieldAE
+from pipeline.head_blend import (anchors_to_world, child_head_codes, head_anchor_set, nearest_pairs,
+                                 world_to_anchors)
+from tests.test_chimera import DOG_JOINTS, DOG_PARENTS
+
+HEAD = np.zeros(14, bool)
+HEAD[[2, 3]] = True
+
+
+def _dog_tensors():
+    return (torch.tensor(DOG_JOINTS, dtype=torch.float32), torch.tensor(DOG_PARENTS), torch.ones(14, dtype=torch.bool))
+
+
+def _codes(seed=0, A=4, D=5, C=6):
+    g = torch.Generator().manual_seed(seed)
+    position = torch.randn(1, 14, A, 3, generator=g) * 0.3
+    position[0, 5, 1] = FAR_ANCHOR                                   # a missing anchor
+    return torch.randn(1, 14, C, generator=g), (position, torch.randn(1, 14, A, D, generator=g))
+
+
+def test_anchors_go_to_the_world_and_back():
+    joints, parents, mask = _dog_tensors()
+    _, (position, _) = _codes()
+    world = anchors_to_world(position[0], joints, parents, mask)
+    assert torch.isnan(world[5, 1]).all() and torch.isfinite(world[5, 0]).all()
+    keep = torch.isfinite(world).all(-1)
+    owner = torch.nonzero(keep)[:, 0]
+    back, slot = world_to_anchors(world[keep], owner, joints, parents, mask, slots=4)
+    assert torch.allclose(back[owner, slot], position[0][keep], atol=1e-5)
+    assert (back[5, 3] == FAR_ANCHOR).all()                          # joint 5 holds only three anchors
+
+
+def test_nearest_pairs_keep_every_anchor_of_both_heads():
+    xa = np.array([[0.0, 0, 0], [1.0, 0, 0]])
+    xb = np.array([[0.9, 0, 0]])
+    ia, ib, side = nearest_pairs(xa, xb)
+    assert ia.tolist() == [0, 1, 1] and ib.tolist() == [0, 0, 0] and side.tolist() == [0, 0, 1]
+
+
+def _model():
+    torch.manual_seed(0)
+    return BoneFieldAE(code_dim=6, hidden=16, enc_layers=2, dec_layers=2, fourier=2, k_nearest=4, encoder="resnet",
+                       anchors=4, anchor_dim=5).eval()
+
+
+def test_child_at_full_weight_reads_its_parent_head():
+    joints, parents, mask = _dog_tensors()
+    model = _model()
+    codes_a, codes_b = _codes(0), _codes(1)
+    batch = (joints[None], parents[None], mask[None])
+    sets = [head_anchor_set(codes_a, *batch, HEAD), head_anchor_set(codes_b, *batch, HEAD)]
+    segment = (DOG_JOINTS[1], DOG_JOINTS[3])
+    holder = [np.arange(14), np.arange(14)]
+    child = child_head_codes(sets, np.array([1.0, 0.0]), [segment, segment], segment, DOG_JOINTS, DOG_PARENTS, HEAD, holder)
+    head_mask = torch.as_tensor(HEAD)[None]
+    query = torch.tensor(DOG_JOINTS[[2, 3]], dtype=torch.float32)[None] + torch.randn(1, 30, 1, 3) .squeeze(2) * 0.05 \
+        if False else torch.tensor([[[0.75, 0.42, 0.02], [0.8, 0.5, -0.05], [0.7, 0.35, 0.1]]])
+    with torch.no_grad():
+        want = model.decode(codes_a, joints[None], parents[None], head_mask, query)
+        got = model.decode(child, joints[None], parents[None], head_mask, query)
+    assert torch.allclose(got, want, atol=1e-4)
+
+
+def test_child_between_parents_moves_the_anchors_between_partners():
+    joints, parents, mask = _dog_tensors()
+    codes_a, codes_b = _codes(0), _codes(1)
+    batch = (joints[None], parents[None], mask[None])
+    sets = [head_anchor_set(codes_a, *batch, HEAD), head_anchor_set(codes_b, *batch, HEAD)]
+    segment = (DOG_JOINTS[1], DOG_JOINTS[3])
+    holder = [np.arange(14), np.arange(14)]
+    _, (position, latents) = child_head_codes(sets, np.array([0.5, 0.5]), [segment, segment], segment, DOG_JOINTS,
+                                              DOG_PARENTS, HEAD, holder)
+    held = (position[0].abs() < FAR_ANCHOR / 2).all(-1)
+    assert int(held.sum()) == len(sets[0]["world"]) + len(sets[1]["world"])     # pairs from both heads
+    world = anchors_to_world(position[0], joints, parents, torch.as_tensor(HEAD))[held]
+    xa, xb = sets[0]["world"].numpy(), sets[1]["world"].numpy()
+    ia, ib, _ = nearest_pairs(xa, xb)
+    expected = 0.5 * xa[ia] + 0.5 * xb[ib]
+    assert np.allclose(np.sort(world.numpy(), 0), np.sort(expected, 0), atol=1e-4)
+
+
+def test_head_joints_holding_no_anchor_get_the_empty_code():
+    joints, parents, mask = _dog_tensors()
+    codes_a, codes_b = _codes(0), _codes(1)
+    batch = (joints[None], parents[None], mask[None])
+    only_tip = np.zeros(14, bool)
+    only_tip[3] = True
+    sets = [head_anchor_set(codes_a, *batch, only_tip), head_anchor_set(codes_b, *batch, only_tip)]
+    segment = (DOG_JOINTS[1], DOG_JOINTS[3])
+    holder = [np.arange(14), np.arange(14)]
+    empty = torch.full((6,), 7.0)
+    codes, _ = child_head_codes(sets, np.array([0.5, 0.5]), [segment, segment], segment, DOG_JOINTS, DOG_PARENTS, HEAD,
+                                holder, empty_code=empty)
+    assert torch.equal(codes[0, 2], empty) and not torch.equal(codes[0, 3], empty)
+
+
+def test_child_reads_its_parent_head_when_a_head_joint_has_a_child_outside_the_head():
+    joints, parents, mask = _dog_tensors()
+    model = _model()
+    neck_only = np.zeros(14, bool)
+    neck_only[2] = True                                   # joint 2's frame points to joint 3, which is not in the head
+    codes_a, codes_b = _codes(0), _codes(1)
+    batch = (joints[None], parents[None], mask[None])
+    sets = [head_anchor_set(codes_a, *batch, neck_only), head_anchor_set(codes_b, *batch, neck_only)]
+    segment = (DOG_JOINTS[1], DOG_JOINTS[3])
+    child = child_head_codes(sets, np.array([1.0, 0.0]), [segment, segment], segment, DOG_JOINTS, DOG_PARENTS, neck_only,
+                             [np.arange(14), np.arange(14)], frame_mask=np.ones(14, bool))
+    query = torch.tensor([[[0.62, 0.22, 0.02], [0.66, 0.27, -0.04]]])
+    head_mask = torch.as_tensor(neck_only)[None]
+    with torch.no_grad():
+        want = model.decode(codes_a, joints[None], parents[None], head_mask, query, frame_mask=mask[None])
+        got = model.decode(child, joints[None], parents[None], head_mask, query, frame_mask=mask[None])
+    assert torch.allclose(got, want, atol=1e-4)
+
+
+def test_decode_frames_default_to_the_neighbour_mask():
+    joints, parents, mask = _dog_tensors()
+    model = _model()
+    query = torch.tensor([[[0.62, 0.22, 0.02]]])
+    with torch.no_grad():
+        assert torch.equal(model.decode(_codes(0), joints[None], parents[None], mask[None], query),
+                           model.decode(_codes(0), joints[None], parents[None], mask[None], query, frame_mask=mask[None]))
+
+
+def test_decode_is_the_soft_maximum_of_the_neighbour_logits():
+    joints, parents, mask = _dog_tensors()
+    model = _model()
+    query = torch.tensor([[[0.62, 0.22, 0.02], [0.0, -0.7, 0.2], [0.8, 0.5, 0.0]]])
+    with torch.no_grad():
+        near, logit = model.neighbour_logits(_codes(0), joints[None], parents[None], mask[None], query)
+        full = model.decode(_codes(0), joints[None], parents[None], mask[None], query)
+    assert near.shape == logit.shape == (1, 3, model.k)
+    assert torch.allclose(model.temperature * torch.logsumexp(logit / model.temperature, -1), full, atol=1e-6)
+
+
+def test_child_head_joint_keeps_its_parent_frame_when_the_neck_moves():
+    from models.bone_fields import joint_frames
+    joints, parents, mask = _dog_tensors()
+    model = _model()
+    tip = np.zeros(14, bool)
+    tip[3] = True
+    codes_a, codes_b = _codes(0), _codes(1)
+    batch = (joints[None], parents[None], mask[None])
+    sets = [head_anchor_set(codes_a, *batch, tip), head_anchor_set(codes_b, *batch, tip)]
+    moved = DOG_JOINTS.copy()
+    moved[2] = [0.75, 0.42, 0.0]                         # a shorter neck: joint 3's own frame would shrink
+    segment = (DOG_JOINTS[2], DOG_JOINTS[3])
+    child, frames = child_head_codes(sets, np.array([1.0, 0.0]), [segment, segment], segment, moved, DOG_PARENTS, tip,
+                                     [np.arange(14), np.arange(14)], frame_mask=np.ones(14, bool), with_frames=True)
+    query = torch.tensor([[[0.82, 0.55, 0.03], [0.79, 0.47, -0.02]]])
+    with torch.no_grad():
+        near_a, logit_a = model.neighbour_logits(codes_a, joints[None], parents[None], mask[None], query)
+        near_c, logit_c = model.neighbour_logits(child, torch.tensor(moved, dtype=torch.float32)[None], parents[None],
+                                                 mask[None], query, frames=frames)
+    head_a = logit_a[near_a == 3]
+    head_c = logit_c[near_c == 3]
+    assert len(head_a) == 2 and torch.allclose(head_c, head_a, atol=1e-4)

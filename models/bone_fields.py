@@ -241,10 +241,19 @@ class BoneFieldAE(nn.Module):
         codes = self.to_code(out + self.token_mlp(out))
         return torch.where(has_points[..., None, None], codes, self.empty_code.to(codes.dtype).expand_as(codes))
 
-    def decode(self, codes, joints, parents, joint_mask, query) -> torch.Tensor:
-        """(B,Q) occupancy logits: soft maximum over the k nearest joint segments of each query."""
+    def decode(self, codes, joints, parents, joint_mask, query, frame_mask=None, frames=None) -> torch.Tensor:
+        """
+        (B,Q) occupancy logits: soft maximum over the k nearest joint segments of each query. frame_mask (default
+        joint_mask) names the joints the frames are built from, when only some joints (joint_mask) are to be read;
+        frames (origin (B,J,3), rotation (B,J,3,3), scale (B,J)) replaces them altogether.
+        """
+        _, logit = self.neighbour_logits(codes, joints, parents, joint_mask, query, frame_mask, frames)
+        return self.temperature * torch.logsumexp(logit / self.temperature, dim=-1)
+
+    def neighbour_logits(self, codes, joints, parents, joint_mask, query, frame_mask=None, frames=None) -> tuple:
+        """(near (B,Q,k) the k nearest joints of each query, logit (B,Q,k) each one's logit), whose soft maximum decode is."""
         codes, anchors = codes if isinstance(codes, tuple) else (codes, None)
-        origin, rot, scale = joint_frames(joints, parents, joint_mask)
+        origin, rot, scale = frames if frames is not None else joint_frames(joints, parents, joint_mask if frame_mask is None else frame_mask)
         dist = _segment_distance(query, origin, rot[..., 0, :], scale)
         dist = dist.masked_fill(~joint_mask[:, None], float("inf"))
         k = min(self.k, joints.shape[1])
@@ -268,8 +277,7 @@ class BoneFieldAE(nn.Module):
             c = c.view(B, Q, k, -1)
         features = torch.cat([position, c] + ([] if anchors is None else self._read_anchors(anchors, flat, local)), dim=-1)
         logit = self.decoder(features)[..., 0] - FAR_WIDTH * F.softplus((d - FAR) / FAR_WIDTH) * 50
-        logit = torch.where(valid, logit, torch.full_like(logit, MASKED))
-        return self.temperature * torch.logsumexp(logit / self.temperature, dim=-1)
+        return near, torch.where(valid, logit, torch.full_like(logit, MASKED))
 
     def _read_anchors(self, anchors, flat, local) -> list:
         """[(B,Q,k,anchor_dim) distance-weighted latents of the nearest anchors of each neighbour, (B,Q,k,4) offset and its norm]."""

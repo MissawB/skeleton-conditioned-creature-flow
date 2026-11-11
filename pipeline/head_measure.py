@@ -98,19 +98,22 @@ def head_segment(u, head: np.ndarray) -> tuple:
     return attach, tip
 
 
-def segment_transform(points: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray) -> np.ndarray:
-    """points moved rigidly so that a goes to c and the direction a -> b turns to c -> d (no scaling)."""
+def segment_rotation(a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray) -> np.ndarray:
+    """(3,3) smallest rotation turning the direction a -> b to c -> d (a half turn about a normal axis when opposite)."""
     u = (b - a) / max(np.linalg.norm(b - a), 1e-12)
     v = (d - c) / max(np.linalg.norm(d - c), 1e-12)
     w, cos = np.cross(u, v), float(u @ v)
-    if cos < -0.9999:                                   # opposite: half turn about any axis normal to u
+    if cos < -0.9999:
         axis = np.cross(u, [1.0, 0, 0]) if abs(u[0]) < 0.9 else np.cross(u, [0, 1.0, 0])
         axis /= np.linalg.norm(axis)
-        r = 2 * np.outer(axis, axis) - np.eye(3)
-    else:
-        k = np.array([[0, -w[2], w[1]], [w[2], 0, -w[0]], [-w[1], w[0], 0]])
-        r = np.eye(3) + k + k @ k / (1 + cos)
-    return (points - a) @ r.T + c
+        return 2 * np.outer(axis, axis) - np.eye(3)
+    k = np.array([[0, -w[2], w[1]], [w[2], 0, -w[0]], [-w[1], w[0], 0]])
+    return np.eye(3) + k + k @ k / (1 + cos)
+
+
+def segment_transform(points: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray) -> np.ndarray:
+    """points moved rigidly so that a goes to c and the direction a -> b turns to c -> d (no scaling)."""
+    return (points - a) @ segment_rotation(a, b, c, d).T + c
 
 
 def head_points(cloud: np.ndarray, joints: np.ndarray, parents: np.ndarray, head: np.ndarray) -> np.ndarray:
