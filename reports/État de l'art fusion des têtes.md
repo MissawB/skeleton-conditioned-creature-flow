@@ -199,3 +199,50 @@ Les autres pistes déjà essayées n'y changent rien :
   - part de A à 50/50 proche de 0,5 ;
   - contrôle à 100/0 inchangé (0,945).
 - L'option C (SDEdit masqué sur la tête) perd de son intérêt : le modèle de corps efface les traits du visage.
+
+## 6. Résultats de l'option A : ancres de tête appariées (2026-11-11, commit 0f49f04, Kaggle)
+
+**Ce qui a été fait** (`pipeline/head_blend.py`, `scripts/head_plates.py --anchors`) :
+
+- **Les ancres.** Celles des os de tête de chaque parent sont amenées rigidement sur l'os de tête de l'enfant. Chaque ancre est appariée à la plus proche de l'autre tête, dans les deux sens, si bien qu'aucune tête ne perd de trait. L'enfant lit les ancres interpolées : positions, latents, et codes de ses articulations.
+- **Un point de la tête** prend le maximum doux de deux termes, calculés parmi les mêmes 8 voisines que le décodeur :
+  - ses voisines de tête, décodées depuis les ancres ;
+  - ses voisines hors tête, prises dans chaque parent et mélangées comme dans la fusion directe.
+- **Les repères des os de tête** sont recopiés des parents. Une articulation insérée par la fusion sur le cou ne change donc pas l'échelle de la tête.
+- **Les contrôles sont exacts par construction.** À 100/0 et 0/100, l'enfant redonne le champ du parent, à 4·10⁻⁷ près.
+- **Trois erreurs trouvées en chemin.** Chacune est couverte par un test :
+  - décoder la tête seule faisait perdre la contribution du cou ;
+  - le champ « sans tête » allait chercher d'autres voisines ;
+  - le repère d'une feuille dépendait de l'articulation insérée.
+- **Les changements du décodeur ne changent pas ses sorties.** `BoneFieldAE.neighbour_logits` expose le logit de chaque voisine, et `decode` accepte des repères donnés.
+
+**Mesure** (6 couples × 5 poids, essai 14, mêmes réglages qu'en §5) :
+
+| Poids du parent A | Part de A, fusion directe | Part de A, ancres | Écart à la tête la plus proche, directe / ancres |
+|---|---|---|---|
+| 100 % | 0,944 | 0,944 | 0,013 / 0,013 |
+| 80 % | 0,833 | 0,745 | 0,047 / 0,073 |
+| 50 % | 0,630 | **0,578** | 0,089 / 0,109 |
+| 20 % | 0,335 | 0,344 | 0,094 / 0,098 |
+| 0 % | 0,102 | 0,094 | 0,027 / 0,026 |
+
+Corrélation entre le poids et la part de la tête : 0,927 avec les ancres, contre 0,922 en fusion directe. Contrôle : 0,925 contre 0,921.
+
+**Lecture, couple par couple** (planche `build/kaggle_heads_anchors/out/heads_anchors/heads.png`) :
+
+- **Chien × oiseau : la petite tête n'est plus avalée.** La part de l'oiseau passe de 0,18 à 0,27 à 50/50, et de 0,41 à 0,77 à 20/80. La tête est plus fermée, mais à 20/80 elle prend une forme de cuvette.
+- **Girafe × poisson et rat × abeille : ce sont les meilleurs cas.** La tête à 50/50 est d'un seul tenant et mêle les deux parents (antennes de l'abeille sur une tête arrondie), là où la fusion directe déchirait.
+- **Loup × fée : réussi à 50/50, raté à 20/80.** À 50/50, on obtient une tête de loup arrondie aux oreilles réduites. À 20/80, la tête gonfle en ballon : l'écart aux deux parents grandit (0,171 et 0,255), et la part de la fée tombe de 0,63 à 0,40.
+- **Éléphant × crocodile et mouton × serpent de mer : pires.** La surface se froisse en replis internes (éléphant × crocodile à 50/50 et 20/80), ou forme des grumeaux (mouton × serpent de mer à 80/20, où l'écart au mouton double).
+
+**Ce que j'en conclus.**
+
+- **Le principe tient.** Avec une correspondance, les traits se rejoignent au lieu de se superposer, et la petite tête n'est plus noyée. Les contrôles restent exacts.
+- **Mais l'interpolation brute sort le décodeur de ce qu'il connaît sur la moitié des couples :** replis, ballon, grumeaux. Trois causes probables, que je n'ai pas encore départagées :
+  1. **Les latents interpolés.** Le décodeur n'a jamais vu de mélange de deux latents d'ancres.
+  2. **L'appariement au plus proche.** Il est plusieurs-à-un : beaucoup d'ancres de la grande tête visent la même ancre de la petite, et l'enfant entasse des ancres au même endroit.
+  3. **Les codes d'articulation moyennés.**
+- **Prochain essai proposé, à faire tourner en une seule passe Kaggle avec trois variantes :**
+  - (a) interpoler seulement les positions, chaque ancre gardant le latent de sa tête d'origine ;
+  - (b) un appariement équilibré par transport optimal (une ancre ne reçoit pas plus que sa part) au lieu du plus proche ;
+  - (c) le code de chaque articulation pris chez le parent le plus lourd plutôt que moyenné.
