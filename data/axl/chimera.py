@@ -133,7 +133,7 @@ def _depths(parents: np.ndarray) -> np.ndarray:
 def head_chain(skel: Skeleton, chains: list, feats: list = None, learned: bool = True) -> int:
     """
     Chain of the head: the one holding the shallowest joint the rig names like a head, else the best scoring chain of
-    the head scorer trained on the named rigs (data.axl.region_model), else, without its weights, the chain whose end,
+    the head scorer trained on the named rigs (data.axl.region_model) among those not made only of appendage bones, else, without its weights, the chain whose end,
     off the ground, not an appendage and central if any is (a raised limb has a side), has the largest x + y (creatures
     face +x, y up; learned False skips the scorer); the root chain if there is none.
     """
@@ -144,6 +144,8 @@ def head_chain(skel: Skeleton, chains: list, feats: list = None, learned: bool =
     from data.axl.region_model import scores
     picked = scores(skel, chains) if learned else None
     if picked is not None:
+        own = np.array([not skel.appendage[c.nodes].all() for c in chains])
+        picked = np.where(own, picked, -np.inf) if own.any() else picked     # a head holds bones of the rig's own
         return int(np.argmax(picked))
     feats = chain_features(skel, chains) if feats is None else feats
     candidates = [k for k, f in enumerate(feats) if not f["ground"] and not f["appendage"]]

@@ -645,3 +645,17 @@ def test_limb_cost_weighs_the_guessed_regions_when_unnamed():
     assert np.isclose(_limb_cost(limb(True, one(FRONT)), limb(False)), plain)              # one side unguessed
     # The names, when both rigs give them, overrule the guesses (and their weight)
     assert np.isclose(_limb_cost(limb(True, one(HIND), FRONT), limb(False, one(FRONT), FRONT)), plain - REGION_BONUS)
+
+
+def test_learned_head_scorer_never_picks_a_chain_made_only_of_appendage_bones(monkeypatch):
+    import data.axl.region_model as region_model
+    from data.axl.chimera import head_chain
+    extra = np.array([[0.85, 0.55, 0.0], [0.95, 0.6, 0.05], [1.05, 0.62, 0.08], [0.95, 0.6, -0.05], [1.05, 0.62, -0.08]])
+    appendage = np.zeros(19, bool)
+    appendage[14:] = True                                       # a snout bone branching into two appendage chains
+    skel = Skeleton(np.concatenate([DOG_JOINTS, extra]), np.concatenate([DOG_PARENTS, [3, 14, 15, 14, 17]]), appendage)
+    chains = split_chains(skel.parents)
+    fooled = np.array([5.0 if set(c.nodes.tolist()) <= {15, 16, 17, 18} else 0.0 for c in chains])
+    fooled[[k for k, c in enumerate(chains) if 3 in c.nodes]] = 1.0
+    monkeypatch.setattr(region_model, "scores", lambda s, c: fooled)
+    assert 3 in chains[head_chain(skel, chains)].nodes

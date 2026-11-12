@@ -85,3 +85,34 @@ def test_parent_head_joints_stop_at_joints_the_union_places_elsewhere():
     zone[1] = True                                    # a zone whose top is the dog's spine, which carries the front legs
     zone[[2, 3]] = True
     assert np.flatnonzero(parent_head_joints(u, 0, zone, dog().parents)).tolist() == [1, 2, 3]
+
+
+def test_unnamed_head_does_not_start_on_an_appendage_bone_prolonging_its_chain():
+    from data.axl.chimera import Skeleton
+    from pipeline.head_measure import head_zone, own_head_top
+    from tests.test_chimera import DOG_JOINTS, DOG_PARENTS
+    snout = np.array([[0.85, 0.55, 0.0], [0.92, 0.5, 0.0]])          # appendage bones running on from the head
+    appendage = np.zeros(16, bool)
+    appendage[14:] = True
+    skel = Skeleton(np.concatenate([DOG_JOINTS, snout]), np.concatenate([DOG_PARENTS, [3, 14]]), appendage)
+    assert own_head_top(skel) == 3                                    # the last bone of its own, not the snout's tip
+    u = union_skeleton([skel])
+    assert sorted(u.origin[0][head_zone(u, [skel])].tolist()) == [3, 14, 15]
+
+
+def test_unnamed_head_chain_made_only_of_appendage_bones_starts_at_their_own_ancestor(monkeypatch):
+    import data.axl.chimera_n as chimera_n
+    from data.axl.chimera import Skeleton
+    from pipeline.head_measure import own_head_top
+    from tests.test_chimera import DOG_JOINTS, DOG_PARENTS
+    extra = np.array([[0.85, 0.55, 0.0], [0.95, 0.6, 0.05], [1.05, 0.62, 0.08], [0.95, 0.6, -0.05], [1.05, 0.62, -0.08]])
+    appendage = np.zeros(19, bool)
+    appendage[14:] = True                             # a snout bone branching into two appendage chains, as the sheep's
+    skel = Skeleton(np.concatenate([DOG_JOINTS, extra]), np.concatenate([DOG_PARENTS, [3, 14, 15, 14, 17]]), appendage)
+    real = chimera_n._head_of
+
+    def appendage_head(u):                            # the head scorer picking one of the appendage chains
+        chains, _ = real(u)
+        return chains, next(k for k, c in enumerate(chains) if c.nodes.tolist() == [17, 18])
+    monkeypatch.setattr(chimera_n, "_head_of", appendage_head)
+    assert own_head_top(skel) == 3

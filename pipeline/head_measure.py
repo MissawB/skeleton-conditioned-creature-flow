@@ -27,7 +27,9 @@ def _ancestors(parents: np.ndarray, j: int) -> list:
 
 def own_head_top(skel) -> int:
     """The joint a parent's head starts at, on its own: the highest joint below its head chain's top
-    (data.axl.chimera_n) it names as a head, or, naming none, the end of its head chain."""
+    (data.axl.chimera_n) it names as a head, or, naming none, the end of its head chain, brought up to the nearest of
+    its own bones: appendage bones hanging from the head (a snout, a horn), even a whole chain of them the head scorer
+    took for the head, must not take the head's place."""
     from data.axl.chimera_n import _head_of, head_joints, union_skeleton
     from data.axl.regions import HEAD
     u = union_skeleton([skel])                          # a union of one is the parent, joint for joint
@@ -35,7 +37,10 @@ def own_head_top(skel) -> int:
     named = [] if skel.region is None else [j for j in np.flatnonzero(head_joints(u)) if skel.region[j] == HEAD]
     if named:
         return min(named, key=lambda j: len(_ancestors(skel.parents, j)))
-    return int(chains[head].nodes[-1])
+    j = int(chains[head].nodes[-1])
+    while skel.appendage[j] and skel.parents[j] >= 0:  # up to the nearest bone of its own
+        j = int(skel.parents[j])
+    return j
 
 
 def head_zone(u, skeletons: list) -> np.ndarray:
