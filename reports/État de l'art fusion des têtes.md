@@ -288,3 +288,32 @@ Le biais de la plus petite tête est sa part moins son poids, en moyenne. Une va
   - (d) tirer pour l'enfant autant d'ancres qu'une tête en a, prises de chaque côté au prorata du poids. Le défaut du mouton devrait disparaître, et la densité rester celle d'une vraie tête.
   - (e) affiner le décodeur sur des configurations d'ancres interpolées entre deux têtes. Le décodeur apprendrait ces configurations au lieu de les découvrir à l'inférence.
   - Passer à la régénération de la tête seule (option B du §3).
+
+## 8. Ancres comptées au poids, piste (d) (2026-11-12, commit 623e343, Kaggle v10)
+
+Dans la piste (d), l'enfant reçoit autant d'ancres qu'une vraie tête, `round(w0·M0 + w1·M1)`, où M0 et M1 sont les nombres d'ancres des deux têtes. Chaque parent en fournit une part égale à son poids. Ces ancres sont réparties sur la tête par échantillonnage du point le plus éloigné (`pipeline.head_blend.weighted_pick`).
+
+Deux variantes sont mesurées :
+- **weighted** : la piste (d) avec l'appariement au plus proche ;
+- **weighted_balanced** : la piste (d) avec l'appariement équilibré.
+
+Les sorties sont dans `build/kaggle_heads_weighted/out/heads_weighted/`.
+
+| Méthode | Corrélation poids / part | Contrôle | Écart \|part − poids\| | Biais de la plus petite tête | Grumeaux |
+|---|---|---|---|---|---|
+| directe | 0,922 | 0,921 | 0,123 | −0,105 | 4,7 |
+| base | 0,926 | 0,925 | 0,121 | −0,089 | 5,6 |
+| **weighted** | **0,944** | 0,925 | **0,109** | **−0,080** | 5,7 |
+| weighted_balanced | 0,930 | 0,925 | 0,112 | −0,092 | 5,7 |
+
+**Lecture :**
+- **(d) est la première variante qui fait mieux que la base sur tous les chiffres de part.** Elle reste exacte aux contrôles.
+- **Le meilleur gain est sur le loup × fée à 20/80 : le ballon disparaît.** La base produisait une tête gonflée, creuse en vue de face. Avec (d), la tête est compacte et la part de la fée passe de 0,40 à 0,56. Le plus grand des deux écarts aux têtes des parents tombe de 0,255 à 0,086.
+- **Le mouton × serpent de mer n'est pas réglé.** À 80/20, la part du mouton reste à 0,60 (0,58 pour la base, 0,79 en fusion directe), et la tête reste en grumeaux. La « tête » du mouton n'est qu'une plaque de 843 points, et l'enfant à 80/20 est un volume bien plus gros que cette plaque. Le volume ne vient donc pas du nombre d'ancres. Il vient plutôt de ce que l'enfant décode autour de ces ancres : ses frames de tête et ses codes d'articulation, ou le terme des voisins hors de la tête. La zone de tête du mouton est elle-même douteuse.
+- **L'appariement équilibré ne s'ajoute pas bien à (d).** Il fait moins bien que (d) seule, sauf au rat × abeille à 80/20, où la part du rat vaut 0,80 contre 0,68.
+- **Les replis de l'éléphant × crocodile restent.**
+
+**Ce que j'en conclus :**
+- **(d) devient la version de référence des ancres.**
+- **Restent deux défauts que le comptage n'explique pas :** les replis et grumeaux sur deux couples, et la petite tête lourde du mouton. Pour le mouton, il faut d'abord vérifier la zone de tête, avant d'accuser la méthode.
+- **Prochaines étapes :** l'affinage du décodeur sur des ancres interpolées (piste e), ou la régénération de la tête seule (option B).
