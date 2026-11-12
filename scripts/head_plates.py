@@ -27,6 +27,61 @@ VARIANTS = {             # options of pipeline.head_blend.child_head_codes for e
     "weighted": {"counts": "weighted"},
     "weighted_balanced": {"counts": "weighted", "pairing": "balanced"},
 }
+EXCLUDED = {             # couples whose head zone (pipeline.head_measure) is wrong for a parent, with the reason
+    # reviewed on scripts/head_zone_sheet.py, 2026-11-12
+    ("ad497d63-d42a-5ebf-bf68-0d02273ca768", "60d8d0b6-0d9b-5609-996c-a258fec972f0"): "fish rig without a skull bone: its head is the jaw alone, the giraffe's zone takes half its neck",
+    ("cd9dfd37-6ce2-55dd-91b3-51cf989a3b6c", "9845fc9f-e153-52fd-aaf5-ce034e21022a"): "head zone is the whole of both parents",
+    ("054774fa-50db-55de-bf93-a77fa2fe302d", "12456bf3-91a2-52b5-9237-a5a5ecb7078c"): "ghost: its head bones cover a sliver of a body that is all head",
+    ("a7752c05-8d54-5b40-85b9-5a6712426edd", "9845fc9f-e153-52fd-aaf5-ce034e21022a"): "head zone is the whole of both parents",
+    ("9f522fea-cd29-5f6d-9e32-4c0246f10794", "bf56efa4-714d-50f4-9b76-f34a88baf269"): "fish: the zone falls on the tail fin",
+    ("091d77cc-9999-5fe7-be9f-9f78a7f2d430", "b7540e85-fcd2-5491-8619-1a425df5c7eb"): "head zone is the whole of both parents (one is a door)",
+    ("2957e37e7f6a40809717f79033d824d3", "cd9dfd37-6ce2-55dd-91b3-51cf989a3b6c"): "slender fish: the zone is a patch in the middle of the body",
+    ("56d8e388-0adc-5b3f-ad88-d5872601ab46", "12456bf3-91a2-52b5-9237-a5a5ecb7078c"): "bird with spread wings: the zone takes the spine and both wings",
+    ("6da289b9-b4b1-5d82-adee-dad7feb06ae6", "6e6920f4-4291-5bd6-9259-dbab3e770683"): "head zone is the whole of both parents",
+    ("15c0af15-d8ff-5473-97d0-ce9b3bb42da9", "00a334ed-f9cb-53e0-914e-e8766bc9a924"): "upright body: the zone is a patch at its bottom",
+    ("9e47c14f-ea6a-56d7-a051-3b6082012ec1", "8afe1744-2a6e-5996-a199-2d522ad40236"): "the zone of the second parent is a speck inside its body",
+    ("4cc793bb-bc2e-5907-a890-3d4272d13d9f", "965a5617-b104-598c-8397-7044e3e7b06d"): "head zone is the whole of both parents",
+    ("6c305cf7-54f3-561d-93de-3fe5ef85259c", "756c18bd-dbaf-5c90-af80-8f863c93866a"): "the zone of the standing parent runs down its whole front",
+    ("fceab35a-0cec-5641-acc0-c75c9d3f869e", "bf56efa4-714d-50f4-9b76-f34a88baf269"): "first parent: head zone holds no point",
+    ("a07d4829-8c2c-5c33-9660-81bc82de18bc", "e9ecb290-7f3c-5ef5-93fb-531c341d79bc"): "head zone is the whole of both parents",
+    ("cc2b1f62-15c8-5df6-a31a-4f47ad988e04", "a1056611-f246-5b76-ba83-db41c8f365fc"): "second parent: the zone is a speck under a head that is most of the body",
+    ("d4b2996f-77c2-55de-bf7d-6bb1e1b5a554", "6c305cf7-54f3-561d-93de-3fe5ef85259c"): "second parent: the zone is the tip of a spike, not a head",
+    ("6c305cf7-54f3-561d-93de-3fe5ef85259c", "8afe1744-2a6e-5996-a199-2d522ad40236"): "neither parent has a readable head zone (a spike tip, a speck inside the body)",
+    ("d4b2996f-77c2-55de-bf7d-6bb1e1b5a554", "12456bf3-91a2-52b5-9237-a5a5ecb7078c"): "ghost: its head bones cover a sliver of a body that is all head",
+    ("8afe1744-2a6e-5996-a199-2d522ad40236", "667683c9-eb91-5a3f-a602-63487d3c5518"): "head zone is the whole of both parents",
+    ("4cc793bb-bc2e-5907-a890-3d4272d13d9f", "8ee96c8c-0b7c-557f-862b-13438b38618f"): "the zone takes the whole upper body of the first parent and one wing of the bird",
+    ("a1d247a6-d2a0-5761-b12e-a63e5b26c352", "92be5615-82a0-5424-b4c0-6cd522a5d8a7"): "head zone is the whole of both parents",
+    ("b7540e85-fcd2-5491-8619-1a425df5c7eb", "60d8d0b6-0d9b-5609-996c-a258fec972f0"): "head zone is the whole of both parents (one is a door)",
+    ("d9affcfc-5ae3-5e93-a476-8e461c13eb27", "606d4e1580fe44a78beb7e9d7fbeae59"): "elephant: the zone holds almost none of its head",
+    ("12456bf3-91a2-52b5-9237-a5a5ecb7078c", "0c593bb7-8bef-5172-b23b-4fba58d408b3"): "ghost: its head bones cover a sliver of a body that is all head",
+    ("cc2b1f62-15c8-5df6-a31a-4f47ad988e04", "6da289b9-b4b1-5d82-adee-dad7feb06ae6"): "head zone is the whole of both parents",
+}
+
+REVIEWED_EXTRA = 9       # the random couples kept after the review of their head zones (seed 0)
+
+
+def head_couples(known: list, groups: dict, hand: list, extra: int = 0, excluded: dict = None, seed: int = 0) -> list:
+    """
+    Couples measured: the hand-picked ones (hand: (uuid, uuid, ...)) whose two parents have fields, then extra random
+    animal x animal couples, each pair once, none of them excluded (excluded: {(uuid, uuid): reason}, either order).
+    """
+    excluded = EXCLUDED if excluded is None else excluded
+    banned = {frozenset(c) for c in excluded}
+    picked = [(a, b) for a, b, *_ in hand if a in known and b in known and frozenset((a, b)) not in banned]
+    animals = sorted(u for u in known if groups[u] == "animal")
+    rng = np.random.default_rng(seed)
+    seen = {frozenset(c) for c in picked}
+    target = len(picked) + extra
+    for _ in range(100 * max(extra, 1)):
+        if len(picked) >= target or len(animals) < 2:
+            break
+        a, b = (str(u) for u in rng.choice(animals, 2, replace=False))
+        if frozenset((a, b)) not in seen | banned:
+            seen.add(frozenset((a, b)))
+            picked.append((a, b))
+    return picked
+
+
 SHARE_POINTS = 4096          # head points kept for the Chamfer distances
 PIECE_POINTS = 1024          # head points the lumps are counted on: the count must not depend on how dense a cloud is
 
@@ -178,6 +233,9 @@ def main():
                         "regenerated by the body model from t0 (SDEdit)")
     parser.add_argument("--body-config", default="configs/appendage_config.yaml")
     parser.add_argument("--body-checkpoint", default="checkpoints/kaggle_s2/checkpoints/model_epoch_058.pt")
+    parser.add_argument("--extra-couples", type=int, default=REVIEWED_EXTRA, help="random animal couples added to the "
+                        "hand-picked ones (the default: those whose head zones were reviewed)")
+    parser.add_argument("--seed", type=int, default=0, help="draw of the extra couples")
     parser.add_argument("--couples", type=int, default=None, help="only the first couples (a quick check)")
     parser.add_argument("--anchors", action="store_true", help="also measures the children whose head is decoded from "
                         "the matched anchors of the parents' heads (pipeline.head_blend)")
@@ -196,7 +254,7 @@ def main():
     from pipeline.head_measure import head_points, head_segment, head_zone, parent_head_joints, pieces
     from scripts.chimera_plates import COUPLES, skeleton_of
     from scripts.eval_fields import field_surface
-    from scripts.field_blend_plates import PLATE_WEIGHTS, pick_recipes, regenerated_child
+    from scripts.field_blend_plates import PLATE_WEIGHTS, regenerated_child
     from scripts.train_fields import build_model
     model = build_model(cfg).to(_device).eval()
     model.load_state_dict(torch.load(args.checkpoint, map_location="cpu", weights_only=False)["model"])
@@ -207,7 +265,7 @@ def main():
     position = {items.uuid(n): (items, n) for items in sets for n in range(len(items))}
     index = {str(u): k for k, u in enumerate(ds.uuids)}
     groups = {u: str(ds.groups[index[u]]) for u in position}
-    couples, _ = pick_recipes(sorted(position), groups, COUPLES)
+    couples = head_couples(sorted(position), groups, COUPLES, extra=args.extra_couples, seed=args.seed)
     couples = couples[:args.couples] if args.couples else couples
     chunk = 65536 // max(model.anchors // 4, 1)
     starts = [float(x) for x in args.regenerate.split(",")] if args.regenerate else []
