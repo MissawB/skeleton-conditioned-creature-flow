@@ -326,3 +326,38 @@ Les sorties sont dans `build/kaggle_heads_weighted/out/heads_weighted/`.
 - **La correction.** `head_chain` écarte désormais les chaînes faites uniquement d'appendices quand le noteur a le choix. `own_head_top` remonte jusqu'au premier os propre au squelette.
 - **Vérification.** L'appariement des 300 couples est inchangé (une tête : 246/289 sans les noms).
 - **Ce qu'il reste à faire.** Les chiffres du mouton × serpent de mer aux §5 à §8 sont faux et doivent être remesurés.
+
+## 9. Remesure sur 14 couples relus (2026-11-12, commit 24df861, Kaggle v11)
+
+Les six couples des §5 à §8 ne suffisaient pas à départager les méthodes, et deux d'entre eux avaient une zone de tête fausse. Les zones de tête de 29 couples ont donc été relues à l'œil sur une planche (`scripts/head_zone_sheet.py`). Les 14 couples dont la tête est bien découpée chez les deux parents sont retenus : 5 couples choisis à la main (la girafe × poisson est écartée) et 9 couples d'animaux tirés au hasard. Les couples écartés sont listés, avec leur raison, dans `scripts/head_plates.EXCLUDED`. Le mouton × serpent de mer est mesuré avec sa zone corrigée.
+
+Trois méthodes sont mesurées : la fusion directe, les ancres de base et les ancres comptées au poids (weighted). Chacune est mesurée sur 14 couples × 5 poids, soit 70 enfants, en 2 h 45 de GPU. Les sorties sont dans `build/kaggle_heads14/out/heads14/`.
+
+| Méthode | Corrélation poids / part | Contrôle | Écart \|part − poids\| | Biais de la plus petite tête | Grumeaux (parents : 4,9) | Têtes d'un seul morceau |
+|---|---|---|---|---|---|---|
+| directe | 0,928 | 0,920 | 0,125 | **−0,058** | **4,5** | **8/70** |
+| base | 0,932 | 0,924 | 0,133 | −0,066 | 4,8 | 7/70 |
+| weighted | **0,941** | 0,924 | **0,124** | −0,062 | 4,8 | 5/70 |
+
+Part moyenne du premier parent selon son poids (les contrôles plafonnent à 0,08 et 0,92) :
+
+| Poids du premier parent | 0,2 | 0,5 | 0,8 |
+|---|---|---|---|
+| directe | 0,36 | 0,64 | **0,80** |
+| base | 0,39 | 0,58 | 0,72 |
+| weighted | 0,38 | 0,58 | 0,73 |
+
+**Lecture :**
+- **Sur 14 couples, l'avance de weighted sur la fusion directe disparaît presque.** Sa corrélation reste la meilleure (0,941 contre 0,928), mais l'écart moyen est le même (0,124 contre 0,125). Enfant par enfant, à 2 points près, weighted gagne 14 fois, la fusion directe 15 fois, et 13 sont à égalité. Le gain du §8 venait surtout du loup × fée.
+- **Les ancres tirent la tête vers le milieu.** À 80/20, le parent lourd n'obtient que 0,73 de la tête avec les ancres, contre 0,80 en fusion directe. Les ancres répondent moins au poids aux extrémités, et plus régulièrement au milieu, d'où une corrélation meilleure mais un écart égal.
+- **Le mouton × serpent de mer n'était pas qu'une erreur de zone.** Avec sa tête corrigée (3 106 points de tête au lieu de 843), la fusion directe donne une transition propre : part du mouton 0,84 à 80/20, une tête d'un ou deux morceaux. Les ancres restent à 0,63 et produisent une tête repliée en grumeaux à 80/20 et 50/50. Les deux têtes ont des formes très différentes (une tête lisse et ronde, une tête de dragon à cornes), et c'est là que les ancres plient.
+- **La fusion directe reste la plus propre** : moins de grumeaux (4,5 contre 4,8) et plus de têtes d'un seul morceau.
+- **Le chien × oiseau à 20/80 reste mauvais partout.** La tête de l'oiseau n'a que 581 points, en deux plaques, et aucune méthode n'en tire une tête.
+
+**Ce que j'en conclus :**
+- **Les ancres appariées ne battent pas nettement la fusion directe.** Elles gagnent sur la régularité de la réponse au poids, et perdent sur la propreté de la surface et aux poids extrêmes. Les §6 à §8 surestimaient leur gain, faute de couples.
+- **weighted reste la meilleure version des ancres,** devant la base sur tous les chiffres.
+- **Prochaines étapes possibles :**
+  - garder la fusion directe par défaut et réserver weighted aux couples de têtes proches ;
+  - affiner le décodeur sur des ancres interpolées (piste e), puisque les replis apparaissent quand la configuration d'ancres ne ressemble à aucune tête connue ;
+  - passer à la régénération de la tête seule (option B).
