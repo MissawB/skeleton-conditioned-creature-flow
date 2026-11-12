@@ -317,3 +317,12 @@ Les sorties sont dans `build/kaggle_heads_weighted/out/heads_weighted/`.
 - **(d) devient la version de référence des ancres.**
 - **Restent deux défauts que le comptage n'explique pas :** les replis et grumeaux sur deux couples, et la petite tête lourde du mouton. Pour le mouton, il faut d'abord vérifier la zone de tête, avant d'accuser la méthode.
 - **Prochaines étapes :** l'affinage du décodeur sur des ancres interpolées (piste e), ou la régénération de la tête seule (option B).
+
+**Correction de la zone de tête du mouton (commit 13e4ec8).**
+- **Le défaut.** Le mouton n'a pas de tête nommée : ses os portent des noms espagnols, `cuello` pour le cou et `joint14` pour la tête. Le noteur de têtes appris choisissait comme chaîne de tête une chaîne faite uniquement d'os d'appendices, qui pend sous le museau.
+- **Ses conséquences.**
+  - La « tête » du mouton se réduisait au bout du museau : 174 points sur 8 192 au lieu de 881. C'est la plaque de 843 points visible sur les planches.
+  - Dans la fusion, la tête du mouton n'était pas appariée à celle du serpent de mer.
+- **La correction.** `head_chain` écarte désormais les chaînes faites uniquement d'appendices quand le noteur a le choix. `own_head_top` remonte jusqu'au premier os propre au squelette.
+- **Vérification.** L'appariement des 300 couples est inchangé (une tête : 246/289 sans les noms).
+- **Ce qu'il reste à faire.** Les chiffres du mouton × serpent de mer aux §5 à §8 sont faux et doivent être remesurés.
