@@ -262,3 +262,44 @@ Je recommande de **lancer E1 d'abord**. Elle ne coûte qu'un petit script et une
 - `.superpowers/sdd/2026-11-04-generateur-codes-os/progress.md` : entraînement complet et validation de `code_flow`.
 - `build/kaggle_heads_regen/out/heads_regen/heads.json` et `heads_heads.npz` (Kaggle v12), relus sur CPU pour le §2.1.
 - Planches : `docs/axl/plate_head_trial3.png`, `build/kaggle_heads_regen/compare.png`.
+
+## 5. Résultats d'E1 : les têtes de `code_flow` (2026-12-09, sur CPU, sans Kaggle)
+
+**Ce qui a été fait.**
+- Il n'a fallu ni GPU ni Kaggle. La validation de `code_flow` du 2026-11-08 avait déjà sauvegardé ses nuages : un tirage généré, les cibles de l'essai 15 et le contrôle sans code de forme (`build/local_t15_full/val.npz`). Le nuage d'`appendage_v1` et le vrai nuage de chaque créature étaient aussi déjà sauvegardés (`data/cache/haze/kaggle058_val_8192.npz`). Tous les nuages ont 8 192 points.
+- `scripts/head_code_flow.py` y découpe la tête de chaque créature : ce sont les points les plus proches des os qui partent de `own_head_top`, comme dans `head_measure`. Il compare ensuite chaque tête à la vraie.
+- **Une mesure a été ajoutée : l'épaisseur.** Pour chaque point, on prend ses 16 voisins et leur étalement le long de leur axe le plus mince, puis la médiane sur la tête. Elle vaut presque 0 sur une surface mince et grandit avec l'épaisseur de la couche floue. Elle ne dépend pas de la justesse de la forme : elle sépare « net » de « juste », ce que les distances ne font pas.
+- **8 créatures sur 60 sont écartées** : leur zone de tête couvre tout le corps (6 cas), ou bien elles n'ont presque pas de points de tête (2 cas).
+- Sorties : `build/local_heads_code_flow/val.json` et la planche `val.png`.
+
+**Résultats** (52 créatures, médianes ; les morceaux sont des moyennes) :
+
+| | Chamfer à la vraie tête | Généré → réel | Points à plus de 0,02 | Réel → généré | Points réels perdus (plus de 0,03) | Épaisseur | Morceaux | Reconnaissance de la tête |
+|---|---|---|---|---|---|---|---|---|
+| Vraie tête | — | — | — | — | — | 0,0036 | 4,4 | — |
+| Cibles de l'essai 15 | **0,032** | **0,013** | **13 %** | **0,014** | **8 %** | 0,0022 | 4,6 | **90 %** |
+| **`code_flow`, généré** | 0,069 | 0,027 | 66 % | 0,029 | 48 % | **0,0025** | 5,0 | 58 % |
+| `code_flow`, sans code de forme | 0,070 | 0,029 | 68 % | 0,029 | 48 % | 0,0025 | 4,7 | 54 % |
+| `appendage_v1` | 0,051 | 0,024 | 58 % | 0,018 | 22 % | 0,0087 | 1,6 | 64 % |
+
+Par groupe, le Chamfer de `code_flow` vaut 0,071 chez les animaux (30 créatures) et 0,051 chez les humanoïdes (22). Ceux d'`appendage_v1` valent 0,056 et 0,042. L'épaisseur ne change pas d'un groupe à l'autre.
+
+**Lecture :**
+- **Les têtes de `code_flow` sont nettes.**
+  - Leur épaisseur (0,0025) est celle des cibles (0,0022), et 3,5 fois plus faible que celle d'`appendage_v1` (0,0087).
+  - Elles gardent leurs morceaux (5,0, contre 4,4 pour la vraie tête), alors qu'`appendage_v1` soude la tête en 1 ou 2 blocs.
+  - Sur la planche, les contours sont francs : oreilles du hibou 9e47c14f et du 825e7ddb, corne du cd9dfd37, casquette du b80a1870.
+- **Mais elles sont fausses.**
+  - Elles perdent 48 % de la vraie tête, contre 8 % pour les cibles et 22 % pour `appendage_v1`.
+  - Elles ne sont reconnues parmi les vraies têtes qu'à 58 %, contre 90 % pour les cibles et 64 % pour `appendage_v1`.
+  - Sur la planche, on voit des oreilles mal placées, des cornes de trop et des crânes déformés.
+- **Le code de forme ne sert presque à rien.** Sans lui, les chiffres restent les mêmes (Chamfer 0,070 contre 0,069, reconnaissance 54 % contre 58 %). Le générateur dessine une tête plausible pour le squelette, pas celle de la créature. C'est le même défaut que celui de la passe visage à l'essai 2 (§1.2).
+- **Les cibles de l'essai 15 suffisent.** Elles sont nettes et fidèles (Chamfer 0,032, 90 % de reconnaissance). Le défaut est dans le générateur, pas dans ses cibles. Les chiffres ne se comparent pas directement au 0,0148 du §2 : la vraie tête n'a ici qu'environ 900 points, contre plus de 4 000 dans les mesures des couples.
+
+**Verdict selon la règle d'E1 : têtes nettes mais fausses, on passe donc à E2.**
+- La netteté est acquise dès qu'on génère des codes plutôt que des points. Ce qui manque, c'est la fidélité, et surtout l'usage du code de forme.
+- **Cela nuance E2.** Donner plus de poids aux jetons de la tête aidera à apprendre leurs détails. Mais rien n'indique que le générateur se servira mieux de son code. E2 doit donc mesurer aussi l'écart avec et sans code. S'il reste nul, il faudra travailler le conditionnement (code de forme plus fort, ou guidage sans classifieur sur le code) avant E3.
+
+**Recommandation mise à jour :**
+1. **E2 (environ 3 h de Kaggle, plus la mesure, qui se fait maintenant sur CPU avec `head_code_flow.py`).** Il faut d'abord relancer `eval_code_flow.py` sur le nouveau point de reprise pour sauvegarder les nuages. Critères : Chamfer sous 0,045 (sous `appendage_v1`), reconnaissance d'au moins 75 %, épaisseur sous 0,004, et un écart net avec le contrôle sans code.
+2. E3 seulement si E2 apprend les détails sans utiliser le code, ou si E2 échoue : la tête générée seule laisse plus de pas, et plus de poids au code, par créature.
