@@ -121,12 +121,26 @@ def segment_transform(points: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.nd
     return (points - a) @ segment_rotation(a, b, c, d).T + c
 
 
-def head_points(cloud: np.ndarray, joints: np.ndarray, parents: np.ndarray, head: np.ndarray) -> np.ndarray:
-    """The points of cloud whose nearest bone (named by its child joint) is a head joint."""
+def head_mask(cloud: np.ndarray, joints: np.ndarray, parents: np.ndarray, head: np.ndarray, neck_band: float = 0.0) -> np.ndarray:
+    """
+    (N,) bool: the points of cloud whose nearest bone (named by its child joint) is a head joint, and with neck_band > 0
+    also the points closer than neck_band to one of them, so that a redrawn head joins its neck.
+    """
     from pipeline.field_blend import _nearest_bone
+    if not np.asarray(head).any() or len(cloud) == 0:
+        return np.zeros(len(cloud), bool)
     bone, _ = _nearest_bone(torch.as_tensor(cloud, dtype=torch.float32), torch.as_tensor(joints, dtype=torch.float32),
                             torch.as_tensor(parents, dtype=torch.long))
-    return cloud[head[bone.numpy()]]
+    mask = np.asarray(head)[bone.numpy()].astype(bool)
+    if neck_band > 0 and mask.any() and not mask.all():
+        distance, _ = cKDTree(cloud[mask]).query(cloud[~mask], distance_upper_bound=neck_band)
+        mask[np.flatnonzero(~mask)[distance < neck_band]] = True
+    return mask
+
+
+def head_points(cloud: np.ndarray, joints: np.ndarray, parents: np.ndarray, head: np.ndarray) -> np.ndarray:
+    """The points of cloud whose nearest bone (named by its child joint) is a head joint."""
+    return cloud[head_mask(cloud, joints, parents, head)]
 
 
 def pieces(points: np.ndarray, min_share: float = MIN_PIECE, link: float = LINK) -> int:

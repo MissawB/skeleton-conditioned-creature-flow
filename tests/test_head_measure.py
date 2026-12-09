@@ -1,7 +1,7 @@
 import numpy as np
 
 from data.axl.chimera_n import head_joints, union_skeleton
-from pipeline.head_measure import (head_points, head_segment, parent_head_joints, pieces, segment_transform,
+from pipeline.head_measure import (head_mask, head_points, head_segment, parent_head_joints, pieces, segment_transform,
                                    threshold_share)
 from tests.test_chimera import dog
 from tests.test_chimera_n import _dog_with
@@ -116,3 +116,28 @@ def test_unnamed_head_chain_made_only_of_appendage_bones_starts_at_their_own_anc
         return chains, next(k for k, c in enumerate(chains) if c.nodes.tolist() == [17, 18])
     monkeypatch.setattr(chimera_n, "_head_of", appendage_head)
     assert own_head_top(skel) == 3
+
+
+def _neck_cloud():
+    # a head point on the head bone (1 -> 2), a neck point on the bone 0 -> 1 at 0.023 from it, a paw point far away
+    return np.array([[0.51, 0.11, 0.0], [0.49, 0.098, 0.0], [0.5, -1.0, 0.2], [0.75, 0.42, 0.0]])
+
+
+def test_head_mask_without_band_selects_what_head_points_returns():
+    u = union_skeleton([dog()])
+    cloud = _neck_cloud()
+    m = head_mask(cloud, dog().joints, dog().parents, head_joints(u))
+    assert m.dtype == bool and m.shape == (4,)
+    assert np.array_equal(cloud[m], head_points(cloud, dog().joints, dog().parents, head_joints(u)))
+
+
+def test_neck_band_adds_only_points_near_the_head():
+    u = union_skeleton([dog()])
+    m0 = head_mask(_neck_cloud(), dog().joints, dog().parents, head_joints(u), neck_band=0.0)
+    m = head_mask(_neck_cloud(), dog().joints, dog().parents, head_joints(u), neck_band=0.03)
+    assert m0.tolist() == [True, False, False, True]
+    assert m.tolist() == [True, True, False, True]
+
+
+def test_head_mask_is_empty_without_head_joints():
+    assert not head_mask(_neck_cloud(), dog().joints, dog().parents, np.zeros(len(dog().joints), bool), neck_band=0.03).any()
