@@ -35,10 +35,12 @@ def pick_recipes(known: list, groups: dict, couples: list, num_couples: int = 6,
         trios.append(trio)
     return picked, trios
 
-def regenerated_child(fm, ds, indices: list, child, weights, start: np.ndarray, t0: float, seed: int, device: str) -> np.ndarray:
+def regenerated_child(fm, ds, indices: list, child, weights, start: np.ndarray, t0: float, seed: int, device: str,
+                      regenerate: np.ndarray = None) -> np.ndarray:
     """
     The direct blend start (N,3) noised to t0 then denoised by the body model on the fused rig (SDEdit), with the parents'
-    codes read on their faded clouds and blended with the weights, as in the body model's own chimeras.
+    codes read on their faded clouds and blended with the weights, as in the body model's own chimeras. A (N,) bool
+    regenerate redraws only its points, the others staying those of start.
     """
     from scripts import chimera_plates
     from scripts.chimera_n_plates import blend_codes_n
@@ -50,7 +52,8 @@ def regenerated_child(fm, ds, indices: list, child, weights, start: np.ndarray, 
     g = torch.Generator(device=device).manual_seed(seed)
     out = fm.sample(joints, tensor(child.parents, np.int64), tensor(child.presence, np.float32),
                     torch.ones(joints.shape[:2], dtype=torch.bool, device=device), z=blend_codes_n(codes, weights), generator=g,
-                    start=tensor(start, np.float32), t0=t0)[1]
+                    start=tensor(start, np.float32), t0=t0,
+                    regenerate=None if regenerate is None else tensor(regenerate, bool))[1]
     return out[0].float().cpu().numpy()
 
 def _draw(rows: list, path: str) -> None:
