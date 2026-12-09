@@ -106,7 +106,12 @@ class BoneCodeFlow(nn.Module):
         """Deterministic shape code (the mean only: a stochastic z collapsed in step 2a)."""
         return self.shape_encoder(points)[0]
 
-    def loss(self, batch: dict) -> torch.Tensor:
+    def loss(self, batch: dict, head_weight: float = 1.0) -> torch.Tensor:
+        """
+        Flow matching loss over the real joints. With head_weight != 1 and a (B,J) bool batch["head"], each joint's mean
+        squared error counts head_weight times for head joints: a weighted mean of per-joint errors, equal to the plain
+        loss at head_weight 1 since every joint holds as many values.
+        """
         mask = batch["joint_mask"]
         x1 = ((batch["codes"] - self.code_mean) / self.code_std,
               (batch["positions"] - self.position_mean) / self.position_std,
@@ -119,7 +124,11 @@ class BoneCodeFlow(nn.Module):
         if self.z_dropout:
             z = torch.where((torch.rand(len(z), device=z.device) < self.z_dropout)[:, None], self.null_z.to(z.dtype), z)
         v = self.denoiser(*x_t, t, batch["joints"], batch["parents"], batch["presence"], mask, z)
-        return sum(F.mse_loss(p[mask], (b - a)[mask]) for p, a, b in zip(v, x0, x1)) / 3
+        if head_weight == 1.0 or "head" not in batch:
+            return sum(F.mse_loss(p[mask], (b - a)[mask]) for p, a, b in zip(v, x0, x1)) / 3
+        w = (1.0 + (head_weight - 1.0) * batch["head"].float())[mask]
+        per_joint = lambda p, a, b: ((p - (b - a)) ** 2).float().flatten(2).mean(-1)[mask]
+        return sum((w * per_joint(p, a, b)).sum() / w.sum() for p, a, b in zip(v, x0, x1)) / 3
 
     def _noise(self, seed: int, J: int, device) -> tuple:
         """Noise (J,C), (J,A,3), (J,A,D) drawn joint by joint, so that it depends on neither the padding nor the batch."""

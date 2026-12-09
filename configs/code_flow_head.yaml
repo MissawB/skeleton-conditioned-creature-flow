@@ -1,0 +1,29 @@
+# E2 of reports/État de l'art têtes nettes.md: code_flow (epoch 300) fine-tuned with the head joints counting 4 times in the
+# loss, fresh optimizer and cosine schedule from a lower rate. Same targets (trial 15) and denoiser as configs/code_flow.yaml.
+data:
+  cache_dir: "data/cache/axl"
+  targets_dir: "data/cache/axl_code_targets"
+  animal_ratio: 0.7
+  num_cloud: 2048
+  num_workers: 2
+model:
+  z_dropout: 0.1
+  denoiser:
+    hidden: 384
+    layers: 8
+    heads: 8
+    anchors: 8
+    code_dim: 128
+    anchor_dim: 32
+    z_dim: 64
+training:
+  init_from: "checkpoints/code_flow/model_epoch_300.pt"
+  head_weight: 4.0          # head joints are about 9 % of a rig: they weigh about 28 % of the loss
+  batch_size: 16
+  micro_batch: 4
+  learning_rate: 0.0001     # half of the first training's, which ended at 0
+  weight_decay: 0.00001
+  num_epochs: 100
+  save_every: 25
+  checkpoint_dir: "checkpoints/code_flow_head"
+  device: "cuda"

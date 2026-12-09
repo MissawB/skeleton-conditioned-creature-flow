@@ -1,4 +1,8 @@
-"""Trains the bone code generator on the code targets; --resume continues from the last checkpoint. Runs on Kaggle."""
+"""
+Trains the bone code generator on the code targets; --resume continues from the last checkpoint. training.init_from starts
+from another run's weights with a fresh optimizer and schedule (a fine-tuning); training.head_weight counts the head joints
+more in the loss (reports/État de l'art têtes nettes.md, E2). Runs on Kaggle.
+"""
 import argparse
 import glob
 import math
@@ -18,6 +22,7 @@ from models.shape_encoder import ShapeEncoder
 from scripts.train_fields import AMP, micro_batches
 
 KEYS = ("codes", "positions", "latents", "joints", "parents", "presence", "joint_mask", "points")
+HEAD_KEYS = KEYS + ("head",)
 
 def latest_checkpoint(folder: str):
     """The checkpoint of the highest epoch in a folder (epochs compared as numbers: 1000 comes after 900), or None."""
@@ -43,11 +48,17 @@ def main():
     device = t.get("device", "cuda") if torch.cuda.is_available() else "cpu"
     ckpt_dir = args.checkpoint_dir or t["checkpoint_dir"]
     os.makedirs(ckpt_dir, exist_ok=True)
-    train = CodeDataset(d["cache_dir"], d["targets_dir"], "train", num_cloud=d.get("num_cloud", 2048))
+    head_weight = float(t.get("head_weight", 1.0))
+    heads = head_weight != 1.0
+    train = CodeDataset(d["cache_dir"], d["targets_dir"], "train", num_cloud=d.get("num_cloud", 2048), head_masks=heads and not d.get("overfit"))
     if d.get("overfit"):
-        train = CodeDataset(d["cache_dir"], d["targets_dir"], "train", uuids=overfit_uuids(train, d["overfit"]), num_cloud=d.get("num_cloud", 2048))
+        train = CodeDataset(d["cache_dir"], d["targets_dir"], "train", uuids=overfit_uuids(train, d["overfit"]), num_cloud=d.get("num_cloud", 2048),
+                            head_masks=heads)
     flow = build_flow(cfg)
     flow.set_stats(normalize_stats({u: train.targets[u] for u, _ in train.items}))
+    if t.get("init_from") and not (args.resume and latest_checkpoint(ckpt_dir)):
+        flow.load_state_dict(torch.load(t["init_from"], map_location="cpu", weights_only=False)["model"])
+        print(f"Starting from {t['init_from']}", flush=True)
     flow = flow.to(device)
     weights = sampling_weights(train.groups, d.get("animal_ratio", 0.7))
     workers = d.get("num_workers", 2)
@@ -65,6 +76,9 @@ def main():
                 scaler.load_state_dict(state["scaler"])
             start = state["epoch"] + 1
     epochs, every = t["num_epochs"], t.get("save_every", 5)
+    if heads:
+        with_head = sum(bool(m.any()) for m in train.heads.values())
+        print(f"Head weight {head_weight}: {with_head}/{len(train)} creatures with head joints", flush=True)
     print(f"{len(train)} train creatures ({int((train.groups == 'animal').sum())} animals), "
           f"{sum(p.numel() for p in flow.parameters()) / 1e6:.2f} M parameters, {device}", flush=True)
     began, last = time.time(), 0.0
@@ -78,9 +92,9 @@ def main():
             opt.zero_grad(set_to_none=True)
             loss, n = 0.0, len(batch["uuid"])
             for part in micro_batches(batch, t.get("micro_batch", 0)):
-                moved = {k: part[k].to(device) for k in KEYS}
+                moved = {k: part[k].to(device) for k in (HEAD_KEYS if heads else KEYS)}
                 with torch.autocast("cuda", dtype=AMP.get(args.mixed_precision, torch.bfloat16), enabled=device == "cuda" and args.mixed_precision in AMP):
-                    part_loss = flow.loss(moved) * (len(part["uuid"]) / n)
+                    part_loss = flow.loss(moved, head_weight=head_weight) * (len(part["uuid"]) / n)
                 (scaler.scale(part_loss) if scaler is not None else part_loss).backward()
                 loss += part_loss.detach()
             if scaler is not None:

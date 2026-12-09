@@ -25,6 +25,17 @@ def _ancestors(parents: np.ndarray, j: int) -> list:
     return out
 
 
+def subtree(parents: np.ndarray, top: int) -> np.ndarray:
+    """(K,) bool: joint top and all its descendants."""
+    def below(j):
+        while j >= 0:
+            if j == top:
+                return True
+            j = parents[j]
+        return False
+    return np.array([below(j) for j in range(len(parents))])
+
+
 def own_head_top(skel) -> int:
     """The joint a parent's head starts at, on its own: the highest joint below its head chain's top
     (data.axl.chimera_n) it names as a head, or, naming none, the end of its head chain, brought up to the nearest of

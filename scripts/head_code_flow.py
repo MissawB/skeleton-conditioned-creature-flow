@@ -16,23 +16,13 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
 from scipy.spatial import cKDTree
+from pipeline.head_measure import subtree  # noqa: F401  (re-exported for the tests)
 
 SOURCES = ("généré", "cible", "sans_z", "appendage_v1")
 SCORE_POINTS = 4096      # head points kept for the distances, as in scripts/head_plates.py
 PIECE_POINTS = 1024      # head points the lumps are counted on (scripts/head_plates.py)
 RECOGNITION_POINTS = 1024
 HAZE, LOST = 0.02, 0.03  # a generated point beyond HAZE of the real head is haze; a real point beyond LOST is lost
-
-
-def subtree(parents: np.ndarray, top: int) -> np.ndarray:
-    """(K,) bool: joint top and all its descendants."""
-    def below(j):
-        while j >= 0:
-            if j == top:
-                return True
-            j = parents[j]
-        return False
-    return np.array([below(j) for j in range(len(parents))])
 
 
 def _subsample(points: np.ndarray, n: int, seed: int = 0) -> np.ndarray:
@@ -120,11 +110,13 @@ def main():
     reference = np.load(args.reference)
     uuids = [str(u) for u in saved["uuids"]]
     assert uuids == [str(u) for u in reference["uuids"]], "saved clouds and reference list different creatures"
+    # a source counts only when every creature has its cloud (eval_code_flow numbers each source's clouds on its own)
+    sources = tuple(s for s in SOURCES if s == "appendage_v1" or sum(k.startswith(f"{s}_") for k in saved.keys()) == len(uuids))
     ds = AXLDataset(args.cache_dir, "test", augment=False, appendages=True)
     index = {str(u): k for k, u in enumerate(ds.uuids)}
 
-    scores = {s: [] for s in SOURCES}
-    centred = {s: [] for s in ("réel",) + SOURCES}
+    scores = {s: [] for s in sources}
+    centred = {s: [] for s in ("réel",) + sources}
     kept, skipped, plate = [], {}, []
     for n, u in enumerate(uuids):
         skel = skeleton_of(ds, index[u])
@@ -138,7 +130,7 @@ def main():
         clouds = {"généré": saved.get(f"généré_{n}"), "cible": saved.get(f"cible_{n}"), "sans_z": saved.get(f"sans_z_{n}"),
                   "appendage_v1": reference["gen"][n].astype(np.float32)}
         heads = {"réel": real}
-        for s in SOURCES:
+        for s in sources:
             cloud = clouds[s]
             pts = head_points(cloud, skel.joints, skel.parents, zone) if cloud is not None else np.zeros((0, 3), np.float32)
             heads[s] = pts
@@ -152,7 +144,7 @@ def main():
             centred[s].append(pts - center if len(pts) else np.zeros((1, 3), np.float32))
         kept.append({"uuid": u, "group": str(reference["groups"][n]), "head_points": int(len(real)),
                      "pieces_real": pieces(_subsample(real, PIECE_POINTS)), "thickness_real": thickness(real),
-                     **{s: {k: (None if not np.isfinite(v) else round(float(v), 4)) for k, v in scores[s][-1].items()} for s in SOURCES}})
+                     **{s: {k: (None if not np.isfinite(v) else round(float(v), 4)) for k, v in scores[s][-1].items()} for s in sources}})
         if len(plate) < args.plate_rows:
             plate.append((f"{reference['groups'][n]} {u[:8]}", center, heads))
         print(f"{n + 1}/{len(uuids)} {u[:8]} {len(real)} head points", flush=True)
@@ -160,7 +152,7 @@ def main():
     results = {"creatures": len(kept), "skipped": skipped,
                "pieces_real": float(np.mean([k["pieces_real"] for k in kept])),
                "thickness_real": float(np.nanmedian([k["thickness_real"] for k in kept])),
-               "summary": {s: dict(_summary(scores[s]), recognition=head_recognition(centred[s], centred["réel"])) for s in SOURCES},
+               "summary": {s: dict(_summary(scores[s]), recognition=head_recognition(centred[s], centred["réel"])) for s in sources},
                "per_creature": kept}
     for s, v in results["summary"].items():
         print(f"{s:12s} chamfer {v['chamfer']:.4f} | gen->réel {v['gen_to_real']:.4f} | >0.02 {v['out>0.02']:.3f} | "
@@ -170,7 +162,7 @@ def main():
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     with open(f"{args.out}.json", "w", encoding="utf-8") as f:
         json.dump(results, f, indent=1, ensure_ascii=False)
-    _plate(plate, f"{args.out}.png", ("réel",) + SOURCES)
+    _plate(plate, f"{args.out}.png", ("réel",) + sources)
     print(f"Planche : {args.out}.png", flush=True)
 
 

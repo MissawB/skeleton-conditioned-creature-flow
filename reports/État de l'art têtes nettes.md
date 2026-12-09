@@ -303,3 +303,31 @@ Par groupe, le Chamfer de `code_flow` vaut 0,071 chez les animaux (30 créatures
 **Recommandation mise à jour :**
 1. **E2 (environ 3 h de Kaggle, plus la mesure, qui se fait maintenant sur CPU avec `head_code_flow.py`).** Il faut d'abord relancer `eval_code_flow.py` sur le nouveau point de reprise pour sauvegarder les nuages. Critères : Chamfer sous 0,045 (sous `appendage_v1`), reconnaissance d'au moins 75 %, épaisseur sous 0,004, et un écart net avec le contrôle sans code.
 2. E3 seulement si E2 apprend les détails sans utiliser le code, ou si E2 échoue : la tête générée seule laisse plus de pas, et plus de poids au code, par créature.
+
+## 6. Préparation d'E2 (2026-12-09, rien n'est encore envoyé)
+
+**Changements de code :**
+- `BoneCodeFlow.loss(batch, head_weight)` : l'erreur de chaque os de tête compte `head_weight` fois. C'est une moyenne pondérée des erreurs par os, identique à la perte d'origine pour un poids de 1 (testé).
+- `CodeDataset(head_masks=True)` donne, pour chaque créature, les os de sa tête : `own_head_top` et tout ce qui pend dessous, comme dans `head_measure`. Aucune tête n'est retenue quand la zone couvre plus de 60 % des os. Sur 300 créatures d'entraînement tirées au hasard, une tête est trouvée chez 92 % d'entre elles (88 % des animaux, 97 % des humanoïdes). Elle compte environ 9 % de leurs os. Le calcul prend environ 30 ms par créature, soit 2 min au chargement.
+- `train_code_flow.py` : `training.init_from` part des poids d'un autre entraînement, avec un optimiseur et un calendrier neufs. `training.head_weight` règle le poids de la tête.
+- `eval_code_flow.py --skip-targets` ne recalcule pas les surfaces des cibles, qui ne changent pas. `head_code_flow.py` ignore toute source absente.
+
+**Réglages** (`configs/code_flow_head.yaml`) :
+- on part de `code_flow` à l'époque 300 ;
+- poids de tête de 4 : la tête pèse alors environ 28 % de la perte ;
+- 100 époques, avec un taux d'apprentissage de 1e-4 en cosinus ;
+- mêmes cibles (essai 15) et même réseau qu'avant.
+
+**Noyau Kaggle** (`creature-gpu-run`, avec les jeux déjà en ligne, y compris `axl-code-targets`) :
+1. `train_code_flow.py --config configs/code_flow_head.yaml --mixed-precision fp16 --max-minutes 150` : environ 2 h, au rythme mesuré de 5,8 h pour 300 époques ;
+2. `eval_code_flow.py --set val --draws 1 --no-z --skip-targets` sur le dernier point de reprise : environ 1 h 15 (estimation) ;
+3. `head_code_flow.py` sur les nuages produits : quelques minutes, sur CPU.
+
+Il faut prévoir environ 3 h 30, avec un plafond de 330 min. Aucune nouvelle donnée n'est à envoyer : seul le paquet de code part, avec les points de reprise `code_flow/model_epoch_300.pt` et `fields_trial15/model_epoch_080.pt`.
+
+**Critères :**
+- Chamfer de tête sous 0,045 ;
+- reconnaissance d'au moins 75 % ;
+- épaisseur sous 0,004 ;
+- un écart net entre la génération avec et sans code ;
+- un corps qui ne recule pas : `lost` en validation sans hausse de plus de 10 % par rapport à 0,431.

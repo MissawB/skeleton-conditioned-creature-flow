@@ -213,3 +213,60 @@ def test_latest_checkpoint_orders_epochs_as_numbers(tmp_path):
     for epoch in (100, 900, 1000):
         (tmp_path / f"model_epoch_{epoch:03d}.pt").write_text("x")
     assert latest_checkpoint(str(tmp_path)).endswith("model_epoch_1000.pt")
+
+
+def test_head_weight_one_is_the_plain_loss():
+    flow = _flow()
+    batch = _batch()
+    torch.manual_seed(1)
+    plain = flow.loss(batch)
+    torch.manual_seed(1)
+    weighted = flow.loss({**batch, "head": torch.tensor([[True, False, False]])}, head_weight=1.0)
+    assert torch.isclose(plain, weighted, atol=1e-6)
+
+
+def test_head_weight_counts_the_head_joints_more():
+    flow = _flow()                                   # untrained: velocities are zero, the error is the target itself
+    batch = _batch()
+    batch["codes"][0, 0] += 10.0                      # joint 0 is far off, the others are not
+    losses = {}
+    for name, head in (("plain", None), ("off_joint_head", [True, False, False]), ("quiet_joint_head", [False, False, True])):
+        torch.manual_seed(1)
+        b = batch if head is None else {**batch, "head": torch.tensor([head])}
+        losses[name] = flow.loss(b, head_weight=4.0).item()
+    assert losses["off_joint_head"] > losses["plain"] > losses["quiet_joint_head"]
+
+
+def test_code_dataset_gives_head_joints_padded_with_false(tmp_path):
+    from data.axl.code_dataset import CodeDataset, collate_codes
+    cache, targets = _targets(tmp_path)
+    ds = CodeDataset(cache, targets, "train", num_cloud=64, head_masks=True)
+    items = [ds[0], ds[1]]
+    for item in items:
+        assert item["head"].dtype == torch.bool and item["head"].shape == (len(item["joints"]),)
+    batch = collate_codes(items)
+    assert batch["head"].shape == batch["joint_mask"].shape and not (batch["head"] & ~batch["joint_mask"]).any()
+    assert "head" not in CodeDataset(cache, targets, "train", num_cloud=64)[0]
+
+
+def test_train_code_flow_starts_from_another_run_with_a_fresh_schedule(tmp_path, monkeypatch):
+    import os, sys, yaml
+    from scripts.train_code_flow import main
+    cache, targets = _targets(tmp_path)
+    cfg = {"data": {"cache_dir": cache, "targets_dir": targets, "num_cloud": 64, "num_workers": 0},
+           "model": {"z_dropout": 0.1, "shape_encoder": {"hidden_dim": 16, "num_points": 64},
+                     "denoiser": {"hidden": 32, "layers": 1, "heads": 4, "anchors": A, "code_dim": C, "anchor_dim": D, "z_dim": 8}},
+           "training": {"batch_size": 2, "micro_batch": 1, "learning_rate": 0.001, "num_epochs": 1, "save_every": 1,
+                        "checkpoint_dir": str(tmp_path / "first"), "device": "cpu"}}
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["t", "--config", str(path)])
+    main()
+    first = str(tmp_path / "first" / "model_epoch_001.pt")
+    cfg["training"].update(checkpoint_dir=str(tmp_path / "second"), init_from=first, learning_rate=0.0, head_weight=4.0)
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    main()
+    assert os.listdir(tmp_path / "second") == ["model_epoch_001.pt"]
+    a = torch.load(first, weights_only=False)["model"]
+    b = torch.load(tmp_path / "second" / "model_epoch_001.pt", weights_only=False)["model"]
+    assert all(torch.equal(a[k], b[k]) for k in a)      # lr 0: the second run is the first one, loaded

@@ -47,6 +47,7 @@ def main():
     parser.add_argument("--set", choices=("val", "eval", "overfit"), required=True)
     parser.add_argument("--draws", type=int, default=2)
     parser.add_argument("--no-z", action="store_true", help="also score the control without shape code")
+    parser.add_argument("--skip-targets", action="store_true", help="leave out the targets' surfaces (unchanged by a new generator)")
     parser.add_argument("--resolution", type=int, default=256)
     parser.add_argument("--plate-rows", type=int, default=8)
     parser.add_argument("--out", required=True, help="prefix of the .npz, .json and .png outputs")
@@ -91,7 +92,7 @@ def main():
         generated = creature_clouds(flow, ae, rig, z, list(range(args.draws)), args.resolution)
         row = {"réel": real, "généré": generated[0], "généré 2": generated[1] if len(generated) > 1 else None}
         rows["généré"].append(score_creature(generated[0], real, joints, parents)); clouds["généré"].append(generated[0])
-        if u in targets:
+        if u in targets and not args.skip_targets:
             row["cible"] = target_surface(ae, targets[u], rig, args.resolution)
             rows["cible"].append(score_creature(row["cible"], real, joints, parents)); clouds["cible"].append(row["cible"])
         if args.no_z:
