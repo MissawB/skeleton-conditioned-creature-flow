@@ -137,3 +137,70 @@ def test_sample_from_a_start_cloud_runs_only_the_steps_after_t0():
     assert rows(used) == rows(noise) and not torch.allclose(used, noise, atol=1e-4)
     again = fm.sample(joints, parents, presence, mask, num_steps=10, start=start, t0=0.7, generator=torch.Generator().manual_seed(0))[1]
     assert torch.equal(out, again)                                  # a fixed draw gives the same creature
+
+
+def _two_joint_rig():
+    return (torch.tensor([[[0., 0, 0], [0., 0.5, 0]]]), torch.tensor([[-1, 0]]), torch.ones(1, 2),
+            torch.ones(1, 2, dtype=torch.bool))
+
+
+def test_masked_sample_keeps_unmasked_points_exactly_at_the_start():
+    fm = _flow()
+    fm.model.dit.forward = lambda x, t, *a, **k: torch.ones_like(x)
+    joints, parents, presence, mask = _two_joint_rig()
+    start = torch.rand(1, 64, 3)
+    keep = torch.zeros(1, 64, dtype=torch.bool)
+    keep[0, :5] = True
+    out = fm.sample(joints, parents, presence, mask, num_steps=10, start=start, t0=0.3, regenerate=keep,
+                    generator=torch.Generator().manual_seed(0))[1]
+    assert torch.equal(out[~keep], start[~keep])
+    assert not torch.allclose(out[keep], start[keep])
+
+
+def test_masked_sample_feeds_unmasked_points_on_their_path_at_each_step():
+    fm = _flow()
+    seen = {}
+    fm.model.dit.forward = lambda x, t, *a, **k: (seen.__setitem__(round(float(t[0]), 3), x.clone()), torch.ones_like(x))[1]
+    joints, parents, presence, mask = _two_joint_rig()
+    start = torch.rand(1, 64, 3)
+    keep = torch.zeros(1, 64, dtype=torch.bool)
+    keep[0, :5] = True
+    fm.sample(joints, parents, presence, mask, num_steps=10, start=start, t0=0.3, regenerate=keep,
+              generator=torch.Generator().manual_seed(0))
+    s = fm.model.data_scale
+    x1 = start * s
+    noise = (seen[0.3] - 0.3 * x1) / 0.7                       # the OT-paired noise of the start
+    for t in (0.5, 0.9):
+        expected = (1 - t) * noise + t * x1
+        assert torch.allclose(seen[t][~keep], expected[~keep], atol=1e-5)
+        assert not torch.allclose(seen[t][keep], expected[keep], atol=1e-3)
+
+
+def test_empty_mask_returns_the_start_and_full_mask_equals_plain_sdedit():
+    fm = _flow()
+    joints, parents, presence, mask = _two_joint_rig()
+    start = torch.rand(1, 64, 3)
+    run = lambda keep: fm.sample(joints, parents, presence, mask, num_steps=10, start=start, t0=0.3, regenerate=keep,
+                                 generator=torch.Generator().manual_seed(0))[1]
+    assert torch.equal(run(torch.zeros(1, 64, dtype=torch.bool)), start)
+    assert torch.equal(run(torch.ones(1, 64, dtype=torch.bool)), run(None))
+
+
+def test_single_point_mask_runs_and_is_reproducible():
+    fm = _flow()
+    joints, parents, presence, mask = _two_joint_rig()
+    start = torch.rand(1, 64, 3)
+    keep = torch.zeros(1, 64, dtype=torch.bool)
+    keep[0, 7] = True
+    run = lambda: fm.sample(joints, parents, presence, mask, num_steps=10, start=start, t0=0.3, regenerate=keep,
+                            generator=torch.Generator().manual_seed(0))[1]
+    a = run()
+    assert torch.equal(a, run()) and torch.equal(a[~keep], start[~keep])
+
+
+def test_mask_without_start_is_refused():
+    fm = _flow()
+    joints, parents, presence, mask = _two_joint_rig()
+    import pytest
+    with pytest.raises(ValueError):
+        fm.sample(joints, parents, presence, mask, num_points=8, regenerate=torch.ones(1, 8, dtype=torch.bool))

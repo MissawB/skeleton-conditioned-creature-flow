@@ -94,11 +94,15 @@ class CreatureFlowMatching:
     def sample(self, joints: torch.Tensor, parents: torch.Tensor, presence: torch.Tensor, joint_mask: torch.Tensor,
                z: Optional[torch.Tensor] = None, num_points: int = 2048, num_steps: int = 10,
                record_trajectory: bool = False, generator: Optional[torch.Generator] = None,
-               start: Optional[torch.Tensor] = None, t0: float = 0.0) -> Tuple[List[torch.Tensor], torch.Tensor]:
+               start: Optional[torch.Tensor] = None, t0: float = 0.0,
+               regenerate: Optional[torch.Tensor] = None) -> Tuple[List[torch.Tensor], torch.Tensor]:
         """
         Euler integration from noise to a cloud in data units; z None generates from the skeleton alone. With a start cloud
-        (B,N,3), integration begins at t0 from the noised start (1 - t0) noise + t0 start, as SDEdit (noise paired with the start by OT, as in training): a draft regenerated.
+        (B,N,3), integration begins at t0 from the noised start (1 - t0) noise + t0 start, as SDEdit (noise paired with the start by OT, as in training): a draft regenerated. A (B,N) bool regenerate redraws only its
+        points: the others are set back on their own path (1 - t) noise + t start before each step and end exactly at the start.
         """
+        if regenerate is not None and start is None:
+            raise ValueError("regenerate needs a start cloud")
         self.model.eval()
         s = self.model.data_scale
         joints = joints * s
@@ -113,11 +117,17 @@ class CreatureFlowMatching:
                 with torch.random.fork_rng(devices=[x.device] if x.is_cuda else []), torch.autocast(joints.device.type, enabled=False):
                     torch.manual_seed(seed)     # OT's random blocks drawn from the sample's generator: a fixed draw stays fixed
                     x = ot_match(x.float(), x_1.float(), iters=self.ot_iters).to(x_1.dtype)
+            noise = x
             x = (1 - first / num_steps) * x + first / num_steps * x_1
+        keep = None if regenerate is None else (~regenerate.to(joints.device).bool())[..., None]
         trajectory = [(x / s).cpu()] if record_trajectory else []
         for i in range(first, num_steps):
             t = torch.full((B,), i / num_steps, device=joints.device)
+            if keep is not None:
+                x = torch.where(keep, (1 - i / num_steps) * noise + i / num_steps * x_1, x)
             x = x + self.model.dit(x, t, joints, parents, presence, joint_mask, z=z) / num_steps
             if record_trajectory:
                 trajectory.append((x / s).cpu())
+        if keep is not None:
+            return trajectory, torch.where(keep, start.to(x.device, x.dtype), x / s)
         return trajectory, x / s
