@@ -66,7 +66,11 @@ L'étape 2 remplace les quadrupèdes procéduraux par **40 000 créatures réell
 - **Une surface de seuil.** À 50/50, 15 % de la surface de la tête ne vient d'aucun des deux parents, et jusqu'à 43 % pour certains couples.
 - **Une petite tête avalée.** Une tête plus petite que l'autre disparaît dans la grosse.
 
-La prochaine étape consiste à apparier les ancres de surface des deux têtes et à interpoler leurs positions et leurs latents.
+Deux corrections ont été mesurées sur 14 couples dont la zone de tête a été vérifiée à l'œil :
+- **Les ancres de surface appariées** (positions et latents interpolés) ne battent pas nettement la fusion directe. Leur réponse au poids est plus régulière, mais leur surface est moins propre.
+- **La tête régénérée seule par le modèle de corps** (SDEdit masqué, corps intact) donne une tête d'un seul morceau dans 36 cas sur 70, contre 5 pour la fusion directe, mais parce qu'elle est floue : même la tête d'un parent seul perd museau et oreilles.
+
+La fusion directe reste donc la méthode par défaut. Le prochain levier n'est pas la fusion mais un modèle qui dessine des visages nets.
 
 Les comptes rendus détaillés sont dans **[reports/](reports/)**, avec un état de l'art pour chaque sujet : chimères, champs par os, fusion directe, appariement des squelettes, fusion des têtes. Feuille de route : [conception](docs/conception.md).
 
@@ -116,6 +120,7 @@ python scripts/field_blend_plates.py --out build/plates/blend --regenerate 0.3  
 python scripts/chimera_n_plates.py                                   # chimères à N parents sur le modèle de corps
 python scripts/eval_matching.py --pairs 300 --group animal           # appariement des squelettes, avec et sans les noms
 python scripts/head_plates.py --out build/local_heads/heads          # mesure et planche des têtes seules
+python scripts/head_plates.py --out build/local_heads/regen --regenerate-head 0.2,0.5   # tête régénérée seule (option)
 ```
 
 ## Organisation du code

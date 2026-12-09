@@ -399,3 +399,9 @@ Pour t0 = 0,3 et 0,5, le réglage avec ou sans bande change peu les chiffres, et
 - **La référence a bougé d'un passage à l'autre.** La fusion directe donne ici 5/70 têtes d'un seul morceau, contre 8/70 au §9 avec le même code. Les écarts de 2 ou 3 têtes sont donc du bruit.
 
 **Ce que j'en conclus :** le masque fait ce qu'on lui demande, une tête d'un seul tenant sans toucher au corps. Mais `appendage_v1` redessine une tête floue qui dépend moins des poids. La spécification acceptait une tête « un peu floue » : il reste à juger sur la planche si ce flou est acceptable.
+
+**Décision (2026-12-09, après lecture de la planche) : la piste s'arrête ici.**
+- **La tête régénérée est trop floue.** Elle est d'un seul morceau parce qu'elle est effacée, pas parce qu'elle mêle les deux parents. La règle chiffrée est tenue pour une mauvaise raison.
+- **La fusion directe reste la méthode par défaut.**
+- **Le SDEdit masqué reste disponible en option** (`head_plates.py --regenerate-head`, `CreatureFlowMatching.sample(regenerate=...)`). À t0 = 0,5, il soude un peu (24/70) en gardant un contrôle de 0,86.
+- **Pas d'autre essai de fusion des têtes avant d'avoir un modèle qui dessine des visages nets.** Toutes les pistes butent sur le même dessinateur : `appendage_v1` efface les traits (§5, §10), et le modèle de tête dense est en pause. Le prochain levier est la netteté de surface ou la passe visage, pas la méthode de fusion.
