@@ -1,0 +1,264 @@
+# État des lieux : ce qui empêche d'obtenir des têtes et des visages nets
+
+Date : 2026-12-09. Branche : `feat/bone-fields`, après le commit dbba8a1.
+
+**Question.** Les deux méthodes de fusion des têtes essayées le 2026-12-09 butent sur le même obstacle : aucun modèle du projet ne dessine une tête nette (voir [`État de l'art fusion des têtes.md`](État%20de%20l'art%20fusion%20des%20têtes.md), §10). Qu'est-ce qui bloque, et quelles expériences essayer ensuite ?
+
+Trois questions précises :
+1. Pourquoi le modèle de tête dense `head_trial3` n'a-t-il pas atteint le seuil (écart 0,0235 pour 0,018) : données, capacité, conditionnement ou métrique ?
+2. Les champs par os de l'essai 14 rendent-ils une tête nette chez un parent seul ?
+3. Quelles 2 ou 3 expériences, chiffrées en heures Kaggle, peuvent produire une tête nette utilisable pour les chimères ?
+
+**Méthode.** Aucun entraînement ni calcul GPU n'a été lancé pour ce rapport. Il s'appuie sur :
+- les résultats consignés dans `docs/resultats.md` (passe visage, nettoyeur) ;
+- les journaux `.superpowers/sdd/2026-11-04-generateur-codes-os/progress.md` ;
+- le bilan de l'auto-encodeur et le rapport sur la fusion des têtes ;
+- une relecture, sur CPU, des têtes déjà sauvegardées par le passage Kaggle v12 (`build/kaggle_heads_regen/out/heads_regen/heads.json` et `heads_heads.npz`) ;
+- les planches `docs/axl/plate_head_trial3.png` et `build/kaggle_heads_regen/compare.png`.
+
+## En bref
+
+1. **`head_trial3` échoue d'abord pour deux raisons : son conditionnement, et le nuage de points lui-même.** Les données et la métrique ne pèsent que peu.
+   - **La métrique est juste.** Appris par cœur sur 100 têtes, le modèle descend à 0,0117, sous le seuil. L'essai 3 (0,0235) se situe à mi-chemin entre ce plancher et la tête d'une autre créature (0,040). La métrique mesure donc bien le flou et la tête moyenne.
+   - **Le conditionnement a été la cause principale de l'essai 2** : avec la tête de la créature, l'écart est de 0,012, contre 0,028 avec une autre tête. Le code propre aux têtes en a corrigé une partie (0,0276 → 0,0235). Mais ce code de 64 nombres écrase désormais le squelette (sensibilité 0,06), et il faudrait de toute façon inventer comment le mélanger pour une chimère.
+   - **Le reste est le flou des nuages de points générés, commun à tous les modèles de points du projet.** On le voit au même endroit dans `axl_v4` et `appendage_v1`. Il ne bouge ni avec 50 pas d'intégration (gain de 0,0003), ni avec le nettoyeur, ni avec le cache dense.
+   - **La capacité reste une inconnue secondaire** : 6 M de paramètres, 3 époques, et une perte qui descendait encore.
+2. **Oui : chez un parent seul, les champs par os de l'essai 14 rendent une tête nette.** Le flou vient bien du générateur, pas de la représentation. Mesures relues sur les 14 couples du §10, aux poids 100/0 et 0/100 :
+   - **Distance de Chamfer à la vraie tête du parent :** 0,0148 pour la fusion directe (les champs de l'essai 14), contre 0,044 pour le SDEdit global d'`appendage_v1` et 0,051 pour la tête régénérée seule (t0 = 0,2).
+   - **Points posés à plus de 0,02 de la vraie tête :** 2 %, contre 37 à 43 %.
+   - **Sur la planche,** le museau et les oreilles du chien, la trompe de l'éléphant et les cornes sont conservés.
+   - **Réserve importante :** ces champs sont des reconstructions, dont les codes ont été affinés sur le parent lui-même. C'est ce qu'un générateur pourrait atteindre au mieux, pas ce qu'il produit.
+3. **Le seul générateur qui travaille sur cette représentation, `code_flow` (époque 300), n'a jamais été mesuré sur la tête.** Il donne des humanoïdes propres, plus nets qu'`appendage_v1`, mais il casse les animaux en morceaux flottants.
+4. **Recommandation, classée du moins cher au plus cher :**
+   - **E1, environ 1 h 30 de Kaggle.** Mesurer les têtes de `code_flow` tel qu'il est, à côté de ses cibles (essais 15 et 14) et d'`appendage_v1`.
+   - **E2, environ 3 h.** Affiner `code_flow` en donnant plus de poids aux jetons de la tête.
+   - **E3, environ 7 h.** Entraîner un générateur de codes réservé au sous-arbre de la tête.
+   - **Ne pas relancer le modèle de tête dense en nuage de points.**
+
+---
+
+## 1. Pourquoi `head_trial3` n'a pas atteint le seuil
+
+### 1.1 Ce qui a été mesuré
+
+La passe visage (étape 2b) est un second `CreatureDiT` de 6 M de paramètres. Il génère 2 048 points dans une boule de rayon 0,25 autour de l'articulation nommée « tête », ramenée à l'échelle unité (`configs/head_config.yaml`, `pipeline/face_pass.py`).
+
+**La métrique** (`face_pass.head_gap`, `scripts/evaluate_head.py`) : pour chaque point généré dans le rayon, on prend la distance au plus proche point réel. Les points réels viennent du cache dense, avec 8 192 points de maillage par tête. On garde la médiane de ces distances, calculée sur 200 créatures de test, à l'échelle de la créature. Le seuil de 0,018 était fixé dans la spécification (`docs/superpowers/specs/2026-10-27-etape2b-passe-visage-design.md`).
+
+| Écart médian dans la tête | Valeur |
+|---|---|
+| Une boule uniforme | 0,047 |
+| La vraie tête d'une autre créature | 0,040 |
+| `head_trial` (code du corps, cache à 200-300 points) | 0,032 |
+| `axl_v4`, corps entier | 0,028 |
+| `head_trial2` (code du corps, têtes denses) | 0,028 |
+| **`head_trial3` (code propre aux têtes)** | **0,0235** |
+| `head_trial3`, 50 pas au lieu de 10 | 0,0232 |
+| *Seuil* | *0,018* |
+| Surapprentissage sur 100 têtes, sur sa propre tête | 0,0117 |
+
+### 1.2 Les quatre causes possibles, une à une
+
+**La métrique : pas en cause.**
+- Elle sépare bien les cas : boule 0,047, tête d'une autre créature 0,040, tête apprise par cœur 0,0117. Le seuil de 0,018 est donc atteignable, et le surapprentissage le prouve.
+- Elle a deux limites, sans effet sur ce verdict :
+  - **elle ne regarde que dans un sens**, du généré vers le réel. Elle punit le flou mais pas une partie manquante ;
+  - **elle prend une médiane**, et un visage tient dans peu de points. Une tête juste dans l'ensemble, mais sans yeux ni bouche, peut passer.
+- Pour la suite, il faudra lui ajouter le sens réel → généré, comme le font déjà les mesures `lost` et `chamfer` des champs.
+
+**Les données : une cause secondaire.**
+- Densifier n'a presque rien changé : de 0,032 à 0,028 entre l'essai 1 et l'essai 2, autant que `axl_v4`. La densité du cache n'était donc pas le verrou.
+- En revanche, **le recadrage à rayon fixe mélange des objets très différents.** Sur la planche de l'essai 3, la colonne « réel » montre des chapeaux, des cols, des épaules, des ailes et des bols autant que des visages. Un rayon de 0,25 à l'échelle de la créature prend les épaules d'un petit crâne et coupe une grosse tête.
+- Cette diversité pousse le modèle vers une tête moyenne, mais elle n'explique pas le flou autour de la surface.
+
+**Le conditionnement : la cause principale, corrigée seulement en partie.**
+- **Essai 2.** Sur 100 têtes d'entraînement, le modèle reproduit à 0,012 la tête de la créature et à 0,028 celle d'une autre. Il sait donc dessiner une tête précise si on lui dit laquelle, mais le code du corps ne le lui dit pas.
+- **Essai 3.** Le code propre aux têtes gagne 0,004 (0,0276 → 0,0235). Les têtes se différencient sur la planche (larges et plates, ou rondes), mais elles restent diffuses et sans détails.
+- **Deux défauts restent :**
+  - le code de 64 nombres domine le squelette local (sensibilité 0,06). Le squelette de tête de l'enfant ne guiderait donc presque plus la forme ;
+  - un code global se mélange mal. C'est le piège déjà vu avec `axl_v4`, et le mélange des codes de tête pour une chimère restait à inventer (spécification du 2026-12-09, tableau des approches).
+
+**La capacité et la durée d'entraînement : une inconnue, mais pas le verrou.**
+- L'essai a été arrêté au stade de l'essai court : 3 époques, 50 min, une perte de 0,155 → 0,080 qui descendait encore, et 6 M de paramètres. Un entraînement complet aurait gagné quelque chose.
+- Mais le flou est le même dans tous les modèles de points du projet, à toutes les tailles essayées :
+  - `axl_v4` a 34,7 % de ses points à plus de 0,05 de la surface ;
+  - `appendage_v1` a 59,5 % de ses points à plus de 0,02 (bilan de l'auto-encodeur, §1) ;
+  - 50 pas d'Euler ne gagnent que 0,0003 sur la tête : le flou est appris par le modèle ;
+  - le nettoyeur prend ce flou pour de la surface, parce que c'est une couche dense et cohérente (`docs/resultats.md`, nettoyeur).
+- Ces quatre constats portent sur des modèles différents. Ils désignent le générateur de nuage de points, plus que la taille d'un modèle en particulier.
+
+**Verdict.**
+- **Le conditionnement explique l'écart entre l'essai 2 et le plancher du surapprentissage.**
+- **Le flou des nuages générés fixe un plafond que l'essai 3 n'aurait sans doute pas franchi en allongeant l'entraînement.** C'est une déduction : aucun entraînement complet n'a été fait.
+- **Les données expliquent en partie la tête moyenne, et la métrique n'est pas en cause.**
+
+## 2. Les champs par os de l'essai 14 chez un parent seul
+
+### 2.1 Mesure relue sur les têtes sauvegardées
+
+Le passage Kaggle v12 (§10 du rapport sur la fusion des têtes) a sauvegardé :
+- la tête de chaque parent, amenée rigidement sur l'os de tête de l'enfant ;
+- la tête de chaque enfant, pour chaque méthode et chaque poids.
+
+Aux poids 100/0 et 0/100, l'enfant est un parent seul :
+- **la fusion directe** se réduit à décoder les champs de l'essai 14 de ce parent, avec ses codes affinés (50 pas, pénalité 1,0) ;
+- **le SDEdit** est le nuage d'`appendage_v1` redessiné à partir de ce parent.
+
+Comparer ces têtes à la vraie tête du parent revient donc à comparer **la représentation par champs** et **le générateur de points**, sur exactement les mêmes créatures.
+
+**Distance de Chamfer** (somme des deux sens, comme dans `heads.json`), sur 28 têtes de parent seul :
+
+| Méthode | Chamfer à la tête du parent (médiane) | Part perçue du parent | Morceaux (vraie tête : 5,0) |
+|---|---|---|---|
+| **Fusion directe = champs de l'essai 14** | **0,0148** | **0,920** | 5,4 |
+| SDEdit global d'`appendage_v1`, t0 = 0,3 | 0,0438 | 0,815 | 1,8 |
+| Tête seule régénérée, t0 = 0,2 | 0,0510 | 0,794 | 2,0 |
+| Tête seule régénérée, t0 = 0,5 | 0,0299 | 0,860 | 2,9 |
+
+**Distances dans un seul sens** (calcul CPU fait pour ce rapport), sur 24 têtes : deux couples partagent le même premier parent, et leurs clés se recouvrent dans le fichier.
+
+| Méthode | Généré → réel, médiane | Points générés à plus de 0,02 | Réel → généré, médiane | Points réels perdus (plus de 0,03) |
+|---|---|---|---|---|
+| **Champs de l'essai 14** | **0,0047** | **2,0 %** | **0,0048** | **2,7 %** |
+| SDEdit global, t0 = 0,3 | 0,0165 | 37,4 % | 0,0181 | 21,2 % |
+| Tête seule, t0 = 0,2 | 0,0171 | 43,0 % | 0,0201 | 30,0 % |
+| Tête seule, t0 = 0,5 | 0,0104 | 13,4 % | 0,0141 | 9,0 % |
+
+Repère : deux moitiés d'un même vrai nuage de tête sont à 0,0066 l'une de l'autre en médiane.
+
+**Lecture :**
+- **Les champs collent à la vraie tête au niveau de l'espacement des points.** Leur écart généré → réel (0,0047) est sous celui de deux moitiés du vrai nuage, car la comparaison se fait au nuage réel complet.
+- **`appendage_v1` est 3 à 4 fois plus loin.** Plus du tiers de ses points flottent à plus de 0,02 de la tête, et il perd 21 à 30 % de sa surface.
+- **Le nombre de morceaux confirme ce qu'on voit :**
+  - les champs gardent les oreilles et les cornes en morceaux séparés (5,4, contre 5,0 pour la vraie tête) ;
+  - le SDEdit soude tout en un ou deux blocs.
+- **Sur la planche** (`build/kaggle_heads_regen/compare.png`, colonnes « fusion directe 100-0 » et « 0-100 ») :
+  - le museau et l'oreille du chien, la trompe de l'éléphant et les cornes du mouton sont nets ;
+  - les mêmes têtes passées par `appendage_v1` sont des sacs de points sans museau ni oreille.
+
+Ces distances ne sont qu'indicatives à côté du 0,0235 de `head_trial3`. Les créatures diffèrent (14 couples d'animaux contre 200 créatures de test), et la zone aussi (os de tête contre boule de rayon 0,25). L'ordre est pourtant net :
+
+| Ordre | Modèle | Généré → réel |
+|---|---|---|
+| 1 | Champs de l'essai 14 | 0,005 |
+| 2 | `appendage_v1` | 0,010 à 0,017 |
+| 3 | `head_trial3` | 0,0235 |
+
+### 2.2 Ce que la mesure ne dit pas
+
+- **Ce sont des reconstructions, pas des générations.** Les codes affinés utilisent l'occupation du parent lui-même. C'est le plafond d'un générateur de codes.
+  - Avec l'encodeur seul, l'essai 14 reste bien plus net qu'`appendage_v1` sur tout le corps : out>0,02 de 0,243, contre 0,145 affiné et 0,595 pour `appendage_v1` (journal du 2026-11-05).
+  - Sa tête n'a pas été mesurée à part.
+- **Un « visage » géométrique a une limite dans les données elles-mêmes.** Sur les vrais nuages, le museau, les oreilles, les cornes et le bec sont présents. En revanche, les yeux et la bouche sont souvent des textures et non de la géométrie. Une tête nette ne montrera donc pas toujours des yeux. Je le déduis des planches, sans l'avoir compté.
+- **Le contrôle à 100/0 garde un plancher** (part perçue de 0,92), car le squelette de l'union diffère un peu de celui du parent (§5 du rapport sur la fusion des têtes).
+
+### 2.3 Conclusion
+
+**Le flou vient du générateur, pas de la représentation.** Les champs par os portent une tête nette, et `appendage_v1` l'efface. Il reste à savoir si un **générateur de codes** peut produire cette tête. Le seul qui existe, `code_flow`, n'a jamais été mesuré sur la tête.
+
+## 3. Où en est le générateur de codes
+
+Chiffres repris du journal `.superpowers/sdd/2026-11-04-generateur-codes-os/progress.md` :
+
+| Essai | Réglages | out>0,02 | out>0,05 | lost | lost_far | Reconnaissance |
+|---|---|---|---|---|---|---|
+| Surapprentissage, 6 grands squelettes | 6 000 pas, environ 16 fois plus de pas par créature | 0,592 | 0,092 | 0,332 (1,29 × cibles) | 0,360 | — |
+| Surapprentissage, 100 créatures, cibles de l'essai 15 | 384 × 8, 1 000 époques | 0,564 | 0,067 | 0,277 (1,86 × cibles) | 0,335 | 100 % |
+| **`code_flow`, 3 682 créatures, validation (60)** | **cibles de l'essai 15, 5,8 h sur Kaggle** | **0,616** | **0,165** | **0,431** | **0,615** | **93,3 %** |
+| Cibles de l'essai 15 (validation) | | 0,091 | 0,0002 | 0,115 | 0,232 | 98,3 % |
+| `appendage_v1` (validation) | | 0,595 | 0,157 | 0,246 | 0,289 | 96,7 % |
+
+**Planche du 2026-11-08 :**
+- les humanoïdes sont propres et plus nets qu'avec `appendage_v1` ;
+- deux tirages diffèrent tout en gardant la même créature ;
+- les animaux se cassent en morceaux flottants.
+
+**Diagnostic du 2026-11-05 sur CPU :** les jetons d'ancres, positions comme latents, sont les plus mal appris. Or les détails d'une tête loin des os (museau, oreilles, cornes) passent justement par les ancres.
+
+**Deux faits rendent un générateur limité à la tête plus prometteur que le générateur du corps entier :**
+- **Il travaille sur des objets bien plus petits.** Une tête compte de 5 à 15 os, contre environ 50 pour une créature entière. À temps égal, chaque créature reçoit donc beaucoup plus de pas d'entraînement. C'est le régime où le test sur 6 squelettes tenait la règle (1,29 contre 1,5). La durée d'entraînement était aussi plausible que la capacité pour expliquer l'échec à 100 créatures (journal du 2026-11-06).
+- **Il peut reprendre les cibles de l'essai 14,** avec 16 ancres de 64 valeurs, plus nettes que celles de l'essai 15 (8 ancres de 32). Le budget en jetons d'une tête le permet, alors qu'il était trop lourd pour le corps entier.
+
+## 4. Les expériences proposées, de la moins chère à la plus chère
+
+Le quota Kaggle est de 30 h par semaine, avec des sessions de 690 min au plus. Les durées viennent des passages comparables du journal. Rien ne sera envoyé sur Kaggle sans l'accord de l'utilisateur.
+
+### E1. Mesurer les têtes du générateur de codes existant (environ 1 h 30, sans entraînement)
+
+- **Quoi :**
+  - générer avec `code_flow` (époque 300, déjà entraîné) les têtes de deux groupes de créatures :
+    - les 60 créatures de validation, qui ont des têtes nommées ;
+    - les parents des 14 couples relus, s'ils sont hors de l'entraînement ; sinon, des créatures de test qui ont une tête nommée ;
+  - les mesurer avec `head_measure` sur la zone de tête, avec les mêmes chiffres qu'au §2 : Chamfer, distances dans les deux sens, morceaux, part perçue ;
+  - placer à côté, sur les mêmes créatures, les cibles de l'essai 15, les cibles de l'essai 14 et `appendage_v1` tiré du bruit ;
+  - produire une planche zoomée des têtes.
+- **Pourquoi d'abord :** c'est la seule inconnue qui décide de la suite, et elle ne demande que de l'inférence.
+  - Le code existe déjà : `eval_code_flow`, `head_plates`, `head_measure`.
+  - Il ne faut qu'un petit script qui branche les têtes générées sur les mesures de tête.
+- **Coût :** la validation de `code_flow` avait pris environ 2 h sur la carte locale pour 60 créatures et tout le corps. Sur la tête seule et une T4, je compte 1 h à 1 h 30 de Kaggle. C'est une estimation, à confirmer sur les 10 premières créatures.
+- **Ce qui décide la suite :**
+  - **Têtes nettes et fidèles :** Chamfer médian sous 0,025, points générés à plus de 0,02 sous 15 %, et museau et oreilles visibles sur la planche. La représentation et le générateur suffisent : on revient à la fusion des têtes avec un générateur de codes, ce qui sort de ce chantier.
+  - **Têtes nettes mais fausses ou cassées :** des morceaux flottants, ou la tête d'une autre créature. On passe à E2.
+  - **Têtes aussi floues qu'`appendage_v1` :** on passe directement à E3.
+
+### E2. Affiner `code_flow` en donnant plus de poids à la tête (environ 3 h, et 1 h de mesure)
+
+- **Quoi :** reprendre `code_flow` (époque 300) pendant environ 100 époques, avec deux changements :
+  - **la perte est multipliée par 4 sur les jetons de la tête et sur leurs ancres** ;
+  - **le taux d'apprentissage est remonté,** car la perte de l'entraînement complet stagnait quand ce taux arrivait à zéro.
+  - Le reste ne change pas : mêmes cibles, même réseau. Puis on refait la mesure d'E1.
+- **Ce qu'elle teste :** l'échec vient-il du budget de pas et de poids sur des jetons rares (5 à 15 os de tête sur environ 50), ou bien du générateur lui-même ?
+- **Coût :** 300 époques avaient pris 5,8 h, donc 100 époques en prennent environ 2 h. Avec le chargement et une marge, cela fait 3 h, plus 1 h pour la mesure d'E1.
+- **Réussite si :** les critères d'E1 sont tenus, sans recul du corps : `lost` en validation sans hausse de plus de 10 %.
+- **Risque :** les cibles de l'essai 15 sont plus douces que celles de l'essai 14, ce qui plafonne le gain. Si E1 montre que les cibles de l'essai 15 sont déjà floues sur la tête, il faut sauter à E3.
+
+### E3. Un générateur de codes réservé à la tête (environ 7 h : 1 h de cibles, 5 h d'entraînement, 1 h de mesure)
+
+- **Quoi :** c'est la passe visage refaite dans l'espace des codes, au lieu des nuages de points.
+  - Un `BoneCodeFlow` apprend seulement les jetons du sous-arbre de la tête : la zone de `head_measure`, plus un os de cou pour le raccord.
+  - Il est conditionné par le squelette local de cette zone.
+  - Ses cibles sont **les codes affinés de l'essai 14** (16 ancres de 64 valeurs).
+  - La sortie passe par le décodeur de l'essai 14, qui est net par construction, et remplace les champs de la tête dans la fusion.
+- **Ce qui le rend utilisable pour les chimères :**
+  - la tête est un ensemble de codes d'os sur le squelette fusionné, et non un nuage à recoller au cou ;
+  - le décodeur et la fusion directe existants s'appliquent tels quels.
+  - La méthode de fusion elle-même (bruiter puis débruiter les jetons de la tête mélangée, ou mélanger des codes de tête) sera à choisir après. Ce n'est pas l'objet de cette expérience.
+- **Coût :**
+  - **Les cibles :** l'essai 14 n'a de cibles affinées que pour les 100 créatures du test de surapprentissage. Les cibles complètes de l'essai 15 ont pris 8,3 s par créature sur le PC. Limiter l'affinage aux os de la tête, environ un cinquième des os, devrait le ramener à 1 h environ sur Kaggle pour 3 682 créatures. C'est une estimation : l'affinage doit garder le décodeur sur toute la zone de tête.
+  - **L'entraînement :** environ 5 h, dans une seule session. Avec 5 fois moins de jetons par créature, on obtient au moins 3 fois plus d'époques qu'en 5,8 h sur le corps entier.
+  - **La mesure :** 1 h, comme pour E1.
+- **Réussite si :** sur des créatures de test qui ont une tête nommée, deux conditions sont tenues :
+  - **la netteté :** Chamfer à la vraie tête sous 0,025, et points à plus de 0,02 sous 15 % ;
+  - **la reconnaissance :** la tête est reconnue au plus proche voisin parmi les vraies têtes à 80 % au moins.
+- **Garde-fou :** comme pour `code_flow`, d'abord un test de surapprentissage sur 100 têtes, environ 1 h, compris dans les 5 h. Si `lost` sur ces têtes dépasse 1,5 fois celui des cibles, on s'arrête.
+
+### Ce qui est écarté
+
+| Piste | Raison |
+|---|---|
+| Reprendre `head_trial3` en entraînement complet (8 époques, environ 2 h 15) | Le flou des nuages générés est commun à tous les modèles de points (§1.2). Le mieux attendu reste au-dessus de ce que les champs donnent déjà en reconstruction. |
+| Nettoyer les têtes après coup | Déjà réfuté sur le corps : le nettoyeur prend le flou pour de la surface. |
+| Plus de pas d'intégration | Gain de 0,0003 entre 10 et 50 pas. |
+| Une nouvelle méthode de fusion des têtes | Décision de l'utilisateur du 2026-12-09 : rien avant d'avoir un modèle qui dessine des têtes nettes. |
+
+## Recommandation classée (avis du rédacteur)
+
+| Rang | Expérience | Heures Kaggle | Ce qu'elle tranche |
+|---|---|---|---|
+| **1** | **E1. Mesurer les têtes de `code_flow`** et de ses cibles, sans entraînement | **environ 1 h 30** | Un générateur de codes donne-t-il déjà une tête nette ? Choisit entre E2 et E3. |
+| 2 | E2. Affiner `code_flow` avec plus de poids sur la tête | environ 3 h, plus 1 h de mesure | Est-ce un manque de pas sur des jetons rares ? |
+| 3 | E3. Générateur de codes réservé à la tête, cibles de l'essai 14 | environ 7 h | La passe visage dans une représentation nette, prête pour les chimères |
+
+Je recommande de **lancer E1 d'abord**. Elle ne coûte qu'un petit script et une session courte, et c'est elle qui choisit entre E2 et E3. Si le quota de la semaine le permet, E1 et le test de surapprentissage d'E3 (environ 1 h) peuvent partir dans la même session. Ce test est le seul morceau d'E3 qui ne dépend pas d'E1.
+
+**Le point clé de ce rapport** : la représentation par champs sait déjà dessiner une tête nette, avec un écart à la vraie tête trois fois plus petit qu'`appendage_v1`. Le travail à faire porte donc sur le générateur de codes, appliqué à la tête, et non sur un nouveau modèle de points ni sur une nouvelle méthode de fusion.
+
+## Sources internes
+
+- `docs/resultats.md` : passe visage (essais 1 à 3) et nettoyeur de surface.
+- `docs/superpowers/specs/2026-10-27-etape2b-passe-visage-design.md`, avec l'avenant du code propre aux têtes.
+- `reports/État de l'art fusion des têtes.md`, §5, §9 et §10.
+- `reports/Bilan auto-encodeur champs par os.md` : essais 12 à 15, contrôles du générateur de codes.
+- `.superpowers/sdd/2026-11-04-generateur-codes-os/progress.md` : entraînement complet et validation de `code_flow`.
+- `build/kaggle_heads_regen/out/heads_regen/heads.json` et `heads_heads.npz` (Kaggle v12), relus sur CPU pour le §2.1.
+- Planches : `docs/axl/plate_head_trial3.png`, `build/kaggle_heads_regen/compare.png`.
