@@ -361,3 +361,41 @@ Part moyenne du premier parent selon son poids (les contrôles plafonnent à 0,0
   - garder la fusion directe par défaut et réserver weighted aux couples de têtes proches ;
   - affiner le décodeur sur des ancres interpolées (piste e), puisque les replis apparaissent quand la configuration d'ancres ne ressemble à aucune tête connue ;
   - passer à la régénération de la tête seule (option B).
+
+## 10. Tête régénérée seule, SDEdit masqué (2026-12-09, commit f81882b, Kaggle v12)
+
+Spécification : `docs/superpowers/specs/2026-12-09-tete-regeneree-design.md`.
+
+**Ce qui a été fait :**
+- On part de la fusion directe, sous-échantillonnée à 8 192 points. Seuls les points de la tête sont bruités à t0 (`head_mask`, avec ou sans une bande de 0,03 au cou), puis `appendage_v1` les redessine sur le squelette fusionné. À chaque pas, les points du corps sont remis sur leur chemin, et ils ressortent identiques au départ.
+- Les mesures portent sur les 14 couples du §9 × 5 poids, soit 70 enfants par réglage, avec t0 ∈ {0,1 ; 0,2 ; 0,3 ; 0,5}.
+- Le calcul a pris 1 h 35 de GPU. Les sorties sont dans `build/kaggle_heads_regen/out/heads_regen/`, et une planche réduite (4 couples, vue de profil) est dans `build/kaggle_heads_regen/compare.png`.
+- **Corps inchangé :** le plus grand déplacement d'un point hors du masque vaut 0,0 pour tous les réglages. Cette valeur vérifie la tuyauterie, car le corps est remis en place par construction.
+
+| Méthode | Corrélation poids / part | Contrôle | Écart \|part − poids\| | Biais de la plus petite tête | Grumeaux | Têtes d'un seul morceau |
+|---|---|---|---|---|---|---|
+| directe | **0,928** | **0,920** | **0,107** | −0,058 | 4,77 | 5/70 |
+| SDEdit global 0,3 | 0,909 | 0,815 | 0,151 | −0,038 | 1,90 | 35/70 |
+| tête seule 0,1, bande 0,03 | 0,877 | 0,752 | 0,178 | **−0,020** | **1,71** | **40/70** |
+| tête seule 0,2, sans bande | 0,902 | 0,794 | 0,159 | −0,030 | 1,84 | 36/70 |
+| tête seule 0,2, bande 0,03 | 0,903 | 0,792 | 0,159 | −0,028 | 1,94 | 33/70 |
+| tête seule 0,3, bande 0,03 | 0,911 | 0,824 | 0,146 | −0,038 | 2,26 | 27/70 |
+| tête seule 0,5, sans bande | 0,917 | 0,860 | 0,130 | −0,050 | 2,59 | 24/70 |
+
+Pour t0 = 0,3 et 0,5, le réglage avec ou sans bande change peu les chiffres, et une seule des deux variantes est montrée. Part moyenne du premier parent selon son poids :
+
+| Poids du premier parent | 1 | 0,8 | 0,5 | 0,2 | 0 |
+|---|---|---|---|---|---|
+| directe | 0,93 | 0,80 | 0,64 | 0,36 | 0,09 |
+| tête seule 0,2, sans bande | 0,79 | 0,74 | 0,63 | 0,38 | 0,20 |
+
+**Lecture :**
+- **La règle chiffrée de la spécification est tout juste tenue.** À t0 = 0,2 sans bande, on obtient 36/70 têtes d'un seul morceau pour une corrélation de 0,902. À t0 = 0,1, on a plus de têtes d'un seul morceau (40/70), mais la corrélation tombe à 0,877.
+- **Les têtes d'un seul morceau viennent surtout du flou.** Même à 100/0, où l'enfant est un seul parent, 8 têtes sur 14 deviennent d'un seul morceau, alors que les vraies têtes en comptent environ 5. Le contrôle tombe de 0,92 à 0,79 : le chien perd son museau et ses oreilles, comme au §5. Plus t0 est bas, plus la tête est soudée et moins elle ressemble aux parents.
+- **La tête régénérée seule ressemble presque trait pour trait à la tête du SDEdit global à t0 voisin** (planche : lignes 2 et 3 de chaque couple). Le gain du masque est de garder le corps intact, pas d'obtenir une meilleure tête.
+- **La petite tête est un peu moins avalée** (biais −0,03 contre −0,058), parce que la tête redessinée prend une forme moyenne.
+- **La bande au cou ne change presque rien** (à 2 ou 3 têtes près, dans les deux sens).
+- **Certaines têtes restent en deux morceaux.** C'est le cas de l'éléphant à 50/50 : la trompe reste détachée du crâne.
+- **La référence a bougé d'un passage à l'autre.** La fusion directe donne ici 5/70 têtes d'un seul morceau, contre 8/70 au §9 avec le même code. Les écarts de 2 ou 3 têtes sont donc du bruit.
+
+**Ce que j'en conclus :** le masque fait ce qu'on lui demande, une tête d'un seul tenant sans toucher au corps. Mais `appendage_v1` redessine une tête floue qui dépend moins des poids. La spécification acceptait une tête « un peu floue » : il reste à juger sur la planche si ce flou est acceptable.
