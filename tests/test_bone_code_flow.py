@@ -270,3 +270,18 @@ def test_train_code_flow_starts_from_another_run_with_a_fresh_schedule(tmp_path,
     a = torch.load(first, weights_only=False)["model"]
     b = torch.load(tmp_path / "second" / "model_epoch_001.pt", weights_only=False)["model"]
     assert all(torch.equal(a[k], b[k]) for k in a)      # lr 0: the second run is the first one, loaded
+
+
+def test_guidance_one_is_the_plain_sample_and_zero_is_the_null_code():
+    flow = _awake()
+    joints, parents, presence, mask = _rig()
+    z = torch.randn(1, 8, generator=torch.Generator().manual_seed(3))
+    plain = flow.sample(joints, parents, presence, mask, z, seed=0, steps=4)
+    one = flow.sample(joints, parents, presence, mask, z, seed=0, steps=4, guidance=1.0)
+    zero = flow.sample(joints, parents, presence, mask, z, seed=0, steps=4, guidance=0.0)
+    null = flow.sample(joints, parents, presence, mask, None, seed=0, steps=4)
+    flat = lambda s: torch.cat([s[0].flatten(), s[1][0].flatten(), s[1][1].flatten()])
+    assert torch.allclose(flat(plain), flat(one), atol=1e-5)
+    assert torch.allclose(flat(zero), flat(null), atol=1e-5)
+    pushed = flow.sample(joints, parents, presence, mask, z, seed=0, steps=4, guidance=3.0)
+    assert (flat(pushed) - flat(null)).norm() > (flat(plain) - flat(null)).norm()

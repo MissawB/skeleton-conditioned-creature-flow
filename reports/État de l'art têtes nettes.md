@@ -377,3 +377,26 @@ Il faut prévoir environ 3 h 30, avec un plafond de 330 min. Aucune nouvelle don
   - S'il suffit, la tête suit son code.
   - S'il ne suffit pas, le code lui-même est trop pauvre : c'est un code global de 64 nombres, lu sur 2 048 points. Il faudra alors un code par os, lu localement (§1.2), dans un générateur de tête.
 - **Coût du guidage :** une évaluation de validation avec la tête seule et trois valeurs de w. Chaque échantillonnage coûte deux passes du réseau. Je l'estime à 1 h à 1 h 30 de Kaggle (non mesuré). Le code n'est pas encore écrit.
+
+## 8. Préparation du guidage sur le code (2026-12-10, rien n'est encore envoyé)
+
+**Le code :**
+- `BoneCodeFlow.sample(..., guidance=w)` calcule `v = v_nul + w (v_z − v_nul)` à chaque pas. Les tests vérifient trois points :
+  - w = 1 redonne l'échantillon d'avant ;
+  - w = 0 donne l'échantillon sans code ;
+  - w = 3 s'éloigne davantage de l'échantillon sans code.
+- `eval_code_flow.py --guidance w` applique ce guidage à l'évaluation.
+
+**Contrôle sur CPU** (point de reprise d'E2 à l'époque 100, une créature de test) : quand w passe de 1 à 2, 3 puis 5, l'écart relatif des codes à ceux sans code passe de 0,18 à 0,27, 0,35 puis 0,46. Les valeurs restent finies.
+
+**Noyau Kaggle** : à partir du point de reprise d'E2 (époque 100, sans l'état de l'optimiseur), une évaluation de validation et une mesure des têtes pour chaque w ∈ {2 ; 3 ; 5}.
+- La référence w = 1 est E2 lui-même (§7), avec les mêmes graines.
+- Le paquet de code fait 138,5 Mo, et la session est plafonnée à 150 min.
+- J'estime la durée à 1 h 15 à 1 h 30.
+
+**Critères :**
+- tête reconnue dans au moins 75 % des cas, contre 60 % à w = 1 ;
+- Chamfer sous 0,045 ;
+- épaisseur toujours sous 0,004.
+
+Le guidage ne doit pas faire perdre au corps plus de 10 % sur `lost`.

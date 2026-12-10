@@ -142,15 +142,25 @@ class BoneCodeFlow(nn.Module):
         return n[:, :d.code_dim], anchors[..., :3], anchors[..., 3:]
 
     @torch.no_grad()
-    def sample(self, joints, parents, presence, joint_mask, z: Optional[torch.Tensor], seed: int, steps: int = 50) -> tuple:
-        """(codes, (positions, latents)), readable by BoneFieldAE.decode; z=None samples without shape code. Euler steps."""
+    def sample(self, joints, parents, presence, joint_mask, z: Optional[torch.Tensor], seed: int, steps: int = 50,
+               guidance: float = 1.0) -> tuple:
+        """
+        (codes, (positions, latents)), readable by BoneFieldAE.decode; z=None samples without shape code. Euler steps.
+        guidance w != 1 with a code z: classifier-free guidance on the code, v = v_null + w (v_z - v_null), the null code
+        being the one the training drops to (z_dropout); w = 0 is the sample without code, w > 1 pushes toward z.
+        """
         B, J = joint_mask.shape
+        null = self.null_z[None].expand(B, -1)
+        guided = z is not None and guidance != 1.0
         if z is None:
-            z = self.null_z[None].expand(B, -1)
+            z = null
         x = tuple(n[None].expand(B, *n.shape).clone() for n in self._noise(seed, J, joints.device))
         for i in range(steps):
             t = torch.full((B,), i / steps, device=joints.device)
             v = self.denoiser(*x, t, joints, parents, presence, joint_mask, z)
+            if guided:
+                v_null = self.denoiser(*x, t, joints, parents, presence, joint_mask, null.to(z.dtype))
+                v = tuple(n + guidance * (c - n) for c, n in zip(v, v_null))
             x = tuple(a + b / steps for a, b in zip(x, v))
         return (x[0] * self.code_std + self.code_mean,
                 (x[1] * self.position_std + self.position_mean, x[2] * self.latent_std + self.latent_mean))

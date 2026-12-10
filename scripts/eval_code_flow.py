@@ -27,11 +27,12 @@ def surface_of(ae, codes, rig: dict, resolution: int, seed: int = 0):
     with torch.no_grad():
         return field_surface(fn, rig["joints"][0], rig["parents"][0], resolution, rng=np.random.default_rng(seed), chunk=65536 // max(ae.anchors // 4, 1))
 
-def creature_clouds(flow, ae, rig: dict, z, seeds: list, resolution: int) -> list:
-    """Surface of a sample per seed, for the rig and shape code z (None: the control without shape code)."""
+def creature_clouds(flow, ae, rig: dict, z, seeds: list, resolution: int, guidance: float = 1.0) -> list:
+    """Surface of a sample per seed, for the rig and shape code z (None: the control without shape code), with
+    classifier-free guidance w on the code (BoneCodeFlow.sample)."""
     joints, parents = rig["joints"].to(_device), rig["parents"].to(_device)
     presence, mask = torch.ones(joints.shape[:2], device=_device), torch.ones(joints.shape[:2], dtype=torch.bool, device=_device)
-    return [surface_of(ae, flow.sample(joints, parents, presence, mask, z, seed=s), rig, resolution, s) for s in seeds]
+    return [surface_of(ae, flow.sample(joints, parents, presence, mask, z, seed=s, guidance=guidance), rig, resolution, s) for s in seeds]
 
 def target_surface(ae, target: dict, rig: dict, resolution: int):
     """Surface of a creature's stored targets, what the generator can reach at best."""
@@ -47,6 +48,7 @@ def main():
     parser.add_argument("--set", choices=("val", "eval", "overfit"), required=True)
     parser.add_argument("--draws", type=int, default=2)
     parser.add_argument("--no-z", action="store_true", help="also score the control without shape code")
+    parser.add_argument("--guidance", type=float, default=1.0, help="classifier-free guidance on the shape code (1: none)")
     parser.add_argument("--skip-targets", action="store_true", help="leave out the targets' surfaces (unchanged by a new generator)")
     parser.add_argument("--resolution", type=int, default=256)
     parser.add_argument("--plate-rows", type=int, default=8)
@@ -89,7 +91,7 @@ def main():
         real = reference["real"][n].astype(np.float32) if reference is not None else base["points"][rng.choice(len(base["points"]), 8192)].astype(np.float32)
         reals.append(real); groups.append(str(extended.groups[i]))
         z = flow.encode(extended.encoder_cloud(i, d.get("num_cloud", 2048), np.random.default_rng(0))[None].to(_device))
-        generated = creature_clouds(flow, ae, rig, z, list(range(args.draws)), args.resolution)
+        generated = creature_clouds(flow, ae, rig, z, list(range(args.draws)), args.resolution, args.guidance)
         row = {"réel": real, "généré": generated[0], "généré 2": generated[1] if len(generated) > 1 else None}
         rows["généré"].append(score_creature(generated[0], real, joints, parents)); clouds["généré"].append(generated[0])
         if u in targets and not args.skip_targets:
