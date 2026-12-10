@@ -331,3 +331,49 @@ Il faut prévoir environ 3 h 30, avec un plafond de 330 min. Aucune nouvelle don
 - épaisseur sous 0,004 ;
 - un écart net entre la génération avec et sans code ;
 - un corps qui ne recule pas : `lost` en validation sans hausse de plus de 10 % par rapport à 0,431.
+
+## 7. Résultats d'E2 (2026-12-10, Kaggle, noyau v13)
+
+**Ce qui a tourné :**
+- 100 époques d'affinage, avec un poids de tête de 4. Une tête a été trouvée chez 3 330 des 3 682 créatures d'entraînement.
+- La perte est passée de 0,483 à la première époque à 0,433 à la dernière, avec un taux d'apprentissage arrivé à zéro.
+- Puis l'évaluation sur les 60 créatures de validation, et la mesure des têtes.
+- Le tout a pris 2 h 58 de GPU : 2 h 15 d'entraînement et 42 min d'évaluation. Les trois commandes ont réussi.
+- Sorties : `build/kaggle_e2/out/out/` (`val.json`, `heads_val.json`, `heads_val.png`, points de reprise `code_flow_head/`).
+
+**Têtes** (52 créatures, mêmes réglages qu'au §5) :
+
+| | Chamfer | Généré → réel | Points à plus de 0,02 | Points réels perdus (plus de 0,03) | Épaisseur | Reconnaissance de la tête |
+|---|---|---|---|---|---|---|
+| `code_flow`, époque 300 (§5) | 0,069 | 0,027 | 66 % | 48 % | 0,0025 | 58 % |
+| **E2, généré** | **0,067** | **0,025** | **62 %** | **46 %** | **0,0025** | **60 %** |
+| E2, sans code de forme | 0,068 | 0,027 | 65 % | 45 % | 0,0026 | 60 % |
+| `appendage_v1` | 0,051 | 0,024 | 58 % | 22 % | 0,0086 | 65 % |
+| Cibles de l'essai 15 (§5) | 0,032 | 0,013 | 13 % | 8 % | 0,0022 | 90 % |
+
+**Corps entier** (validation, 60 créatures) :
+
+| | `lost` (calculé sur tous les points mis ensemble) | out>0,05 | Reconnaissance |
+|---|---|---|---|
+| Époque 300 | 0,431 | 0,165 | 93,3 % |
+| E2 | 0,423 | 0,166 | 96,7 % |
+| E2 sans code de forme | 0,445 | 0,206 | 95,0 % |
+
+**Critères :**
+- Chamfer de tête sous 0,045 : **non** (0,067).
+- Reconnaissance de la tête d'au moins 75 % : **non** (60 %).
+- Épaisseur sous 0,004 : **oui** (0,0025).
+- Écart net avec le contrôle sans code de forme : **non** (Chamfer 0,067 contre 0,068, même reconnaissance de la tête).
+- Corps sans recul : **oui** (`lost` passe de 0,431 à 0,423, reconnaissance de 93 % à 97 %).
+
+**Lecture :**
+- **Le poids de tête n'apporte presque rien sur la tête** : 0,002 de Chamfer et 2 points de reconnaissance. Le corps ne recule pas, et sa reconnaissance gagne même 3 points.
+- **Sur la planche (`heads_val.png`), la tête générée et celle sans code de forme sont presque identiques ligne par ligne,** à partir du même bruit. Le générateur dessine la même tête, que le code soit là ou non.
+- **La tête n'est donc pas mal apprise faute de poids : le code de forme ne dit presque rien au générateur.** C'est le défaut des essais 2 et 3 de la passe visage, cette fois dans l'espace des codes.
+
+**Ce que ça change :**
+- **E3, tel qu'il est écrit, ne vaut pas le coût.** Un générateur réservé à la tête, conditionné de la même façon, risque de reproduire ce défaut.
+- **Avant tout nouvel entraînement, la piste la moins chère est le guidage sans classifieur sur le code.** `code_flow` a été entraîné avec 10 % de code nul (`z_dropout` 0,1). On peut donc, sans réentraîner, échantillonner avec `v = v_nul + w (v_z − v_nul)`, w ∈ {1 ; 2 ; 3}.
+  - S'il suffit, la tête suit son code.
+  - S'il ne suffit pas, le code lui-même est trop pauvre : c'est un code global de 64 nombres, lu sur 2 048 points. Il faudra alors un code par os, lu localement (§1.2), dans un générateur de tête.
+- **Coût du guidage :** une évaluation de validation avec la tête seule et trois valeurs de w. Chaque échantillonnage coûte deux passes du réseau. Je l'estime à 1 h à 1 h 30 de Kaggle (non mesuré). Le code n'est pas encore écrit.
