@@ -400,3 +400,41 @@ Il faut prévoir environ 3 h 30, avec un plafond de 330 min. Aucune nouvelle don
 - épaisseur toujours sous 0,004.
 
 Le guidage ne doit pas faire perdre au corps plus de 10 % sur `lost`.
+
+## 9. Résultats du guidage (2026-12-10, Kaggle, noyau v14)
+
+Le noyau a tourné 64 min sur GPU, pour trois évaluations de validation et trois mesures des têtes. Les graines et les 52 créatures retenues sont les mêmes qu'en E2. La référence w = 1 est E2 (§7).
+
+**Têtes :**
+
+| w | Chamfer | Perdu > 0,03 | Épaisseur | Tête reconnue |
+|---|---|---|---|---|
+| 1 (E2) | 0,0665 | 46 % | 0,0025 | 60 % |
+| 2 | 0,0615 | 46 % | 0,0025 | 60 % |
+| 3 | 0,0621 | 45 % | 0,0025 | 58 % |
+| 5 | 0,0697 | 53 % | 0,0025 | 58 % |
+| `appendage_v1` | 0,0509 | 22 % | 0,0086 | 65 % |
+
+Les têtes réelles ont une épaisseur de 0,0036.
+
+**Corps entier :**
+
+| w | `lost` cumulé | Reconnaissance top 1 |
+|---|---|---|
+| 1 (E2) | 0,423 | 97 % |
+| 2 | 0,418 | 92 % |
+| 3 | 0,424 | 93 % |
+| 5 | 0,454 | 95 % |
+
+**Face aux critères du §8 :**
+- reconnaissance d'au moins 75 % : échoue à toutes les valeurs de w (58 à 60 %) ;
+- Chamfer sous 0,045 : échoue (0,061 au mieux, à w = 2) ;
+- épaisseur sous 0,004 : tenue ;
+- corps pas plus de 10 % moins bon sur `lost` : tenu à w = 2 et 3, limite à w = 5 (+7 %).
+
+**Lecture :**
+- Le guidage déplace bien les codes (contrôle sur CPU, §8), mais pas vers la bonne tête. Le Chamfer gagne 8 % à w = 2, et la reconnaissance ne bouge pas.
+- À w = 5, tout se dégrade : on pousse dans une direction qui ne porte pas l'identité de la tête.
+- Le code global de 64 nombres ne contient donc pas assez d'information sur la tête. Ce n'est pas seulement que le réseau l'ignore.
+
+**Ce que ça change :** la suite logique est un code par os, lu localement autour de la tête (§1.2), dans un générateur qui ne fait que la tête. Cette étape demande d'écrire un nouvel encodeur et un nouvel entraînement. Rien n'est préparé ni envoyé sur Kaggle sans l'accord de l'utilisateur.
