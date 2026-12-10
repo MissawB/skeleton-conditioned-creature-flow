@@ -52,15 +52,19 @@ class _Block(nn.Module):
 
 class BoneCodeDenoiser(nn.Module):
     def __init__(self, hidden: int = 256, layers: int = 6, heads: int = 8, anchors: int = 16, code_dim: int = 128,
-                 anchor_dim: int = 64, z_dim: int = 64, skeleton_layers: int = 2):
+                 anchor_dim: int = 64, z_dim: int = 64, skeleton_layers: int = 2, local_dim: int = 0):
         super().__init__()
-        self.anchors, self.code_dim, self.anchor_dim, self.z_dim = anchors, code_dim, anchor_dim, z_dim
+        self.anchors, self.code_dim, self.anchor_dim, self.z_dim, self.local_dim = anchors, code_dim, anchor_dim, z_dim, local_dim
         self.code_in = nn.Linear(code_dim, hidden)
         self.anchor_in = nn.Linear(3 + anchor_dim, hidden)
         self.rank = nn.Parameter(torch.randn(anchors + 1, hidden) * 0.02)
         self.skeleton = SkeletonGraphEncoder(hidden, num_layers=skeleton_layers, num_heads=4)
         self.time = TimestepEmbedder(hidden)
         self.z_proj = nn.Linear(z_dim, hidden)
+        if local_dim:            # a code per joint, added to that joint's tokens; zero at first, so that weights of a model
+            self.local_in = nn.Linear(local_dim, hidden)     # without it start the same
+            nn.init.zeros_(self.local_in.weight)
+            nn.init.zeros_(self.local_in.bias)
         self.cond_norm = nn.LayerNorm(hidden)       # unnormalised AdaLN conditions wrecked the step 2a runs around epoch 6
         self.blocks = nn.ModuleList([_Block(hidden, heads) for _ in range(layers)])
         self.final = nn.LayerNorm(hidden)
@@ -71,13 +75,15 @@ class BoneCodeDenoiser(nn.Module):
         nn.init.zeros_(self.anchor_out.weight)
         nn.init.zeros_(self.anchor_out.bias)
 
-    def forward(self, codes_t, positions_t, latents_t, t, joints, parents, presence, joint_mask, z) -> tuple:
-        """Velocities (B,J,C), (B,J,A,3), (B,J,A,D); padded joints get zero."""
+    def forward(self, codes_t, positions_t, latents_t, t, joints, parents, presence, joint_mask, z, local=None) -> tuple:
+        """Velocities (B,J,C), (B,J,A,3), (B,J,A,D); padded joints get zero. local (B,J,local_dim): a code per joint."""
         tokens, whole = self.skeleton(joints, parents, presence, joint_mask)
         cond = self.cond_norm(self.time(t) + self.z_proj(z) + whole)
         x = torch.cat([self.code_in(codes_t)[joint_mask][:, None],
                        self.anchor_in(torch.cat([positions_t, latents_t], dim=-1))[joint_mask]], dim=1)
         x = x + self.rank + tokens[joint_mask][:, None]
+        if local is not None:
+            x = x + self.local_in(local.to(x.dtype))[joint_mask][:, None]
         for block in self.blocks:
             x = block(x, cond, joint_mask)
         x = self.final(x)
@@ -112,6 +118,15 @@ class BoneCodeFlow(nn.Module):
         squared error counts head_weight times for head joints: a weighted mean of per-joint errors, equal to the plain
         loss at head_weight 1 since every joint holds as many values.
         """
+        def conditions():
+            z = self.encode(batch["points"])
+            if self.z_dropout:
+                z = torch.where((torch.rand(len(z), device=z.device) < self.z_dropout)[:, None], self.null_z.to(z.dtype), z)
+            return {"z": z}
+        return self._flow_loss(batch, conditions, head_weight)
+
+    def _flow_loss(self, batch: dict, conditions, head_weight: float = 1.0) -> torch.Tensor:
+        """The loss of loss, the denoiser's conditions given by conditions(), called once the noise and times are drawn."""
         mask = batch["joint_mask"]
         x1 = ((batch["codes"] - self.code_mean) / self.code_std,
               (batch["positions"] - self.position_mean) / self.position_std,
@@ -120,10 +135,7 @@ class BoneCodeFlow(nn.Module):
         t = torch.rand(len(mask), device=mask.device)
         at = lambda a, b: torch.lerp(a, b, t.view(-1, *[1] * (a.dim() - 1)))
         x_t = tuple(at(a, b) for a, b in zip(x0, x1))
-        z = self.encode(batch["points"])
-        if self.z_dropout:
-            z = torch.where((torch.rand(len(z), device=z.device) < self.z_dropout)[:, None], self.null_z.to(z.dtype), z)
-        v = self.denoiser(*x_t, t, batch["joints"], batch["parents"], batch["presence"], mask, z)
+        v = self.denoiser(*x_t, t, batch["joints"], batch["parents"], batch["presence"], mask, **conditions())
         if head_weight == 1.0 or "head" not in batch:
             return sum(F.mse_loss(p[mask], (b - a)[mask]) for p, a, b in zip(v, x0, x1)) / 3
         w = (1.0 + (head_weight - 1.0) * batch["head"].float())[mask]
@@ -149,17 +161,24 @@ class BoneCodeFlow(nn.Module):
         guidance w != 1 with a code z: classifier-free guidance on the code, v = v_null + w (v_z - v_null), the null code
         being the one the training drops to (z_dropout); w = 0 is the sample without code, w > 1 pushes toward z.
         """
-        B, J = joint_mask.shape
+        B = joint_mask.shape[0]
         null = self.null_z[None].expand(B, -1)
         guided = z is not None and guidance != 1.0
         if z is None:
             z = null
+        return self._euler(joints, parents, presence, joint_mask, {"z": z}, {"z": null.to(z.dtype)} if guided else None,
+                           seed, steps, guidance)
+
+    def _euler(self, joints, parents, presence, joint_mask, cond: dict, null: Optional[dict], seed: int, steps: int,
+               guidance: float) -> tuple:
+        """Euler integration from the seed's noise under the denoiser's conditions cond, guided away from null if given."""
+        B, J = joint_mask.shape
         x = tuple(n[None].expand(B, *n.shape).clone() for n in self._noise(seed, J, joints.device))
         for i in range(steps):
             t = torch.full((B,), i / steps, device=joints.device)
-            v = self.denoiser(*x, t, joints, parents, presence, joint_mask, z)
-            if guided:
-                v_null = self.denoiser(*x, t, joints, parents, presence, joint_mask, null.to(z.dtype))
+            v = self.denoiser(*x, t, joints, parents, presence, joint_mask, **cond)
+            if null is not None:
+                v_null = self.denoiser(*x, t, joints, parents, presence, joint_mask, **null)
                 v = tuple(n + guidance * (c - n) for c, n in zip(v, v_null))
             x = tuple(a + b / steps for a, b in zip(x, v))
         return (x[0] * self.code_std + self.code_mean,

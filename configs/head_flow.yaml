@@ -1,0 +1,38 @@
+# §10 of reports/État de l'art têtes nettes.md: the head code generator with a code per bone. The head crop of each creature
+# (own head subtree plus its neck joint), trial 15 targets, each joint conditioned by 16 numbers read from its own 64 points
+# in its frame. Starts from code_flow (epoch 300): same denoiser, the joint code input added at zero.
+# targets_dir is where the Kaggle kernel mounts them; on the PC they are in data/cache/axl_code_targets_t15_full
+data:
+  cache_dir: "data/cache/axl"
+  targets_dir: "data/cache/axl_code_targets"
+  animal_ratio: 0.7
+  num_cloud: 2048
+  local_points: 64
+  probe: 64                 # test creatures the loss with and without joint codes is printed on
+  probe_every: 10
+  num_workers: 4            # a head item costs about 25 ms on the CPU: two workers would starve the GPU
+model:
+  kind: "head"
+  z_dropout: 0.1
+  local_dropout: 0.1        # the null joint codes: the control without them, and guidance on them
+  local_encoder:
+    hidden: 64
+  denoiser:
+    hidden: 384
+    layers: 8
+    heads: 8
+    anchors: 8
+    code_dim: 128
+    anchor_dim: 32
+    z_dim: 64
+    local_dim: 16           # 16 numbers a joint against 128 + 8 x 35 = 408 in its target: a bottleneck, not a copy
+training:
+  init_from: "checkpoints/code_flow/model_epoch_300.pt"
+  batch_size: 32
+  micro_batch: 0
+  learning_rate: 0.0001
+  weight_decay: 0.00001
+  num_epochs: 150
+  save_every: 50            # with the optimizer a checkpoint weighs 370 MB: four of them to bring back
+  checkpoint_dir: "checkpoints/head_flow"
+  device: "cuda"

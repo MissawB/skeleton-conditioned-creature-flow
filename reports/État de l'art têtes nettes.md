@@ -438,3 +438,56 @@ Les têtes réelles ont une épaisseur de 0,0036.
 - Le code global de 64 nombres ne contient donc pas assez d'information sur la tête. Ce n'est pas seulement que le réseau l'ignore.
 
 **Ce que ça change :** la suite logique est un code par os, lu localement autour de la tête (§1.2), dans un générateur qui ne fait que la tête. Cette étape demande d'écrire un nouvel encodeur et un nouvel entraînement. Rien n'est préparé ni envoyé sur Kaggle sans l'accord de l'utilisateur.
+
+## 10. Préparation du générateur de tête à code par os (2026-12-10, rien n'est encore envoyé)
+
+**L'idée.** Le guidage a montré qu'un code global de 64 nombres ne dit pas assez au générateur quelle tête dessiner (§9). Ce générateur lit donc un petit code **par os**, tiré des seuls points de cet os.
+
+**Le modèle** (`models/head_code_flow.py`) :
+- Il ne génère que la tête : le sous-arbre de `own_head_top`, plus l'articulation du cou au-dessus, comme racine. Cela fait 5 à 6 articulations en médiane, contre environ 50 pour le corps entier.
+- Chaque articulation reçoit un code de 16 nombres. Il est lu par un petit PointNet (43 600 paramètres) sur au plus 64 de ses propres points denses, exprimés dans son repère et à son échelle, comme les lit l'auto-encodeur de champs.
+  - 16 nombres par articulation, contre 408 dans sa cible : c'est un goulot, pas une copie.
+  - 23 % des articulations de tête n'ont aucun point (les bouts de chaîne). Elles reçoivent un code appris « vide ».
+- Le code est ajouté aux jetons de son articulation. Le code global z reste, pour pouvoir partir des poids de `code_flow`.
+- Les codes par os sont remplacés ensemble par un code nul dans 10 % des cas. Cela donne le témoin « sans code par os » et permet le guidage sur ce code, sans second entraînement.
+- **Départ :** les poids de `code_flow` (époque 300). L'entrée du code par os démarre à zéro : au premier pas, le modèle se comporte exactement comme `code_flow`. Un test le vérifie.
+- **Cibles :** celles de l'essai 15, déjà en ligne (`axl-code-targets`). Aucune nouvelle donnée n'est à envoyer.
+
+**L'évaluation** (`scripts/eval_head_flow.py`, puis `scripts/head_code_flow.py`, inchangé) :
+- Sur les 60 créatures de validation, tout le squelette est décodé avec ses cibles. Seules les articulations de tête prennent les codes générés ; le cou garde sa cible.
+- Trois nuages par créature :
+
+  | Nom | Contenu |
+  |---|---|
+  | `généré` | Codes par os lus sur les points de la créature |
+  | `sans_z` | Codes par os nuls : le modèle s'en sert-il ? |
+  | `cible` | Les cibles seules : le plafond |
+
+- La mesure des têtes est celle d'E1, d'E2 et du §9. Les chiffres se comparent donc directement.
+
+**Contrôles sur CPU :**
+- La suite complète passe : 500 tests, 2 ignorés. Les nouveaux tests couvrent quatre points :
+  - le découpage de la tête ;
+  - le repère des points ;
+  - le remplacement des seules articulations de tête ;
+  - le départ identique à `code_flow`.
+- Sur 200 créatures d'entraînement, 180 ont une tête. Un exemple coûte 23 ms.
+- La chaîne d'évaluation tourne de bout en bout sur 2 créatures de validation.
+- **Un court surapprentissage sur CPU ne tranche pas.** Sur 32 têtes d'entraînement et 337 pas, la perte passe de 0,81 à 0,365, avec ou sans code par os (même bruit des deux côtés). Sur si peu de créatures, le squelette suffit à les reconnaître, et le code par os n'apporte rien. Ce n'est pas un signe que le modèle l'ignorera sur 3 330 créatures, mais ce n'est pas non plus une preuve du contraire.
+- L'entraînement affiche donc, toutes les 10 époques, la perte avec et sans code par os sur 60 têtes de test, à bruit égal. Un écart qui se creuse dira que le code est lu, même si les têtes déçoivent.
+
+**Noyau Kaggle prévu** (une session) :
+1. L'entraînement : 150 époques au plus, plafonné à 110 min.
+2. L'évaluation de validation, puis la mesure des têtes.
+3. La même évaluation avec un guidage w = 2 sur le code par os, puis sa mesure.
+
+**Durée estimée :** 2 h 30 au plus, plafond de session à 200 min. E2 tournait à 49 créatures par seconde sur des squelettes entiers ; une tête a environ 9 fois moins d'articulations, mais le chargement des points pourrait limiter la vitesse. Non mesuré sur GPU.
+
+**Ce qu'il faudra envoyer :** une nouvelle version du paquet de code `creature-body-code`. Il contient les poids de `code_flow` sans l'état de l'optimiseur (122 Mo) et ceux des champs de l'essai 15 (27 Mo).
+
+**Critères** (les mêmes qu'au §8) :
+- tête reconnue dans au moins 75 % des cas ;
+- Chamfer sous 0,045 ;
+- épaisseur sous 0,004.
+
+S'y ajoute un critère propre à ce modèle : le témoin sans code par os doit être nettement moins bon. Sinon, le modèle n'a pas appris à lire le code.
