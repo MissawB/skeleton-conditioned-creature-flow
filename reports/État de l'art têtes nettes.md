@@ -491,3 +491,48 @@ Les têtes réelles ont une épaisseur de 0,0036.
 - épaisseur sous 0,004.
 
 S'y ajoute un critère propre à ce modèle : le témoin sans code par os doit être nettement moins bon. Sinon, le modèle n'a pas appris à lire le code.
+
+## 11. Résultats du générateur de tête à code par os (2026-12-11, Kaggle, noyau v15)
+
+Le noyau a tourné 2 h 37 sur GPU : 1 h d'entraînement (150 époques à 140 créatures/s), puis deux évaluations et deux mesures. Les 52 créatures retenues et les graines sont les mêmes qu'en E2 et au §9. Le point évalué est l'époque 150, la dernière.
+
+**Têtes :**
+
+| Nuage | Chamfer | Perdu > 0,03 | Épaisseur | Tête reconnue |
+|---|---|---|---|---|
+| `généré` (w = 1) | 0,0618 | 39 % | 0,0024 | **71 %** |
+| `généré` (w = 2) | 0,0612 | 39 % | 0,0025 | 71 % |
+| `sans_z` (codes par os nuls) | 0,0682 | 45 % | 0,0023 | 60 % |
+| `cible` (plafond) | 0,0319 | 8 % | 0,0022 | 90 % |
+| E2 (§7) | 0,0665 | 46 % | 0,0025 | 60 % |
+| `appendage_v1` | 0,0509 | 22 % | 0,0086 | 65 % |
+
+Les têtes réelles ont une épaisseur de 0,0036.
+
+**Face aux critères du §10 :**
+- reconnaissance d'au moins 75 % : manquée de peu (71 %) ;
+- Chamfer sous 0,045 : échoue (0,061) ;
+- épaisseur sous 0,004 : tenue ;
+- témoin sans code par os nettement moins bon : tenu (60 % contre 71 %, Chamfer +10 %, perdu 45 % contre 39 %).
+
+**La sonde de perte (60 têtes de test, bruit égal) :**
+
+| Époque | 1 | 10 | 30 | 50 | 100 | 150 |
+|---|---|---|---|---|---|---|
+| Avec codes par os | 0,715 | **0,688** | 0,706 | 0,753 | 0,816 | 0,826 |
+| Codes nuls | 0,715 | 0,695 | 0,718 | 0,767 | 0,833 | 0,844 |
+| Perte d'entraînement | 0,664 | 0,593 | 0,552 | 0,490 | 0,402 | 0,377 |
+
+**Lecture :**
+- **Le code par os est lu.** C'est la première fois qu'un conditionnement fait bouger la reconnaissance : +11 points sur le témoin, alors que le guidage sur z ne la faisait pas bouger du tout (§9). L'écart de sonde s'ouvre dès l'époque 10 et reste stable, autour de 0,017.
+- **Le modèle surapprend fortement.** La perte de test est au plus bas à l'époque 10, puis remonte de 20 % pendant que la perte d'entraînement baisse de 36 %. Le point évalué (époque 150) est donc le plus surappris. Seules les époques 50, 100 et 150 ont été gardées ; l'époque 10 n'existe plus.
+- **Le guidage à w = 2 n'apporte presque rien** (Chamfer −1 %, reconnaissance égale).
+- **L'écart au plafond reste grand.** Les cibles donnent 90 % de reconnaissance et un Chamfer de 0,032 ; le générateur n'en prend qu'une partie. Ce n'est donc pas l'auto-encodeur de champs qui bloque, c'est la génération des codes.
+- L'épaisseur reste sous celle des têtes réelles pour tous les nuages, cibles comprises : elle ne départage rien ici.
+
+**Ce que ça suggère (avis du rédacteur, non testé) :**
+1. **Arrêter tôt et régulariser**, sans changer le modèle : garder un point toutes les 5 époques, choisir celui où la sonde est la plus basse, et ajouter du dropout ou de l'augmentation (rotations, échelle). Coût : environ 1 h de GPU. C'est le test le moins cher pour savoir si les 71 % montent quand on enlève le surapprentissage.
+2. **Un code par os plus riche** (32 nombres, plus de points), si l'étape 1 plafonne sous 75 %.
+3. Le guidage n'est pas à poursuivre sur ce modèle.
+
+Rien n'est relancé sur Kaggle sans l'accord de l'utilisateur.
