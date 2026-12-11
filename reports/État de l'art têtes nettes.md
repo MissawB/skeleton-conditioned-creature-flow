@@ -622,3 +622,49 @@ Le noyau a tourné 59 min sur GPU : 21 min d'entraînement (40 époques à 145 c
 3. Si ni l'un ni l'autre ne dépasse 71 %, passer à un code par os plus riche (§11, point 2).
 
 Rien n'est relancé sur Kaggle sans l'accord de l'utilisateur.
+
+## 14. Préparation du générateur de tête à débruiteur gelé (2026-12-11, rien n'est encore envoyé)
+
+**Pourquoi.** Aux §11 et §13, le modèle n'apprenait à lire le code par os qu'en surapprenant tout entier. Ici, le débruiteur de `code_flow` (époque 300) est gelé. Seule la voie du code par os apprend :
+- l'encodeur local ;
+- `local_in` ;
+- le code nul.
+
+Cela fait 50 096 paramètres sur 30,6 M. Le débruiteur ne peut plus surapprendre, et tout gain doit passer par le code.
+
+**Ce qui change** (`configs/head_flow_frozen.yaml`, par rapport au §12) :
+
+| | §12 | Ici |
+|---|---|---|
+| Paramètres entraînés | tous (30,6 M) | la voie du code par os (50 k) |
+| Dropout dans le débruiteur | 0,1 | aucun (il ne s'entraîne plus) |
+| Taux d'apprentissage | 0,0001 | 0,001 (petit module parti de zéro) |
+| Décroissance des poids | 0,01 | 0,0001 |
+
+Le reste ne change pas :
+- 40 époques ;
+- bruit et tirage partiel des points par os ;
+- sonde toutes les 2 époques ;
+- évaluation de `best.pt`.
+
+**Ce que dit le témoin.** Le témoin sans code par os vaut ici presque exactement `code_flow` sur la tête : seul le code nul appris diffère. Au départ, le modèle est donc E2 (60 % de reconnaissance, §7). L'écart entre `généré` et `sans_z` mesure alors directement ce que le code apporte.
+
+**Contrôles sur CPU :**
+- La suite complète passe (504 tests, 2 ignorés). Un nouveau test vérifie deux points : après l'entraînement, tous les poids de `code_flow` sont identiques, et `local_in` a quitté zéro.
+- Sur de vraies créatures, les poids se chargent sans clé manquante ni en trop, et 50 096 paramètres sont entraînables.
+
+**Noyau Kaggle prévu :** le même qu'au §12 (une session, plafond de 120 min) :
+1. l'entraînement, plafonné à 40 min ;
+2. l'évaluation de validation avec `best.pt`, sans les cibles ;
+3. la mesure des têtes.
+
+**Durée estimée :** environ 1 h, comme le noyau v16. La rétropropagation traverse toujours le débruiteur pour atteindre `local_in`.
+
+**Ce qu'il faudra envoyer :** une nouvelle version du paquet de code `creature-body-code` (environ 138,5 Mo), avec les mêmes poids qu'aux §10 et §12. Aucune nouvelle donnée.
+
+**Critères :**
+- reconnaissance d'au moins 75 % ;
+- Chamfer sous 0,045 ;
+- témoin sans code par os nettement moins bon.
+
+Si l'écart avec le témoin reste faible, le code de 16 nombres porte trop peu d'information sur la tête. On passera alors à un code plus riche (§11, point 2).

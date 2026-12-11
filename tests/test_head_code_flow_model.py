@@ -236,3 +236,30 @@ def test_train_head_flow_regularised_keeps_the_best_probe(tmp_path, monkeypatch)
     best = torch.load(tmp_path / "reg" / "best.pt", map_location="cpu", weights_only=False)
     assert "optimizer" not in best and best["epoch"] in (1, 2) and np.isfinite(best["probe"])
     assert (tmp_path / "reg" / "model_epoch_002.pt").exists() and not (tmp_path / "reg" / "model_epoch_001.pt").exists()
+
+
+def test_train_head_flow_frozen_learns_only_the_joint_code_path(tmp_path, monkeypatch):
+    import sys, yaml
+    import data.axl.head_code_dataset as hcd
+    from scripts.train_code_flow import main
+    monkeypatch.setattr(hcd, "head_joint_mask", _head_of_last_joint)
+    cache, targets = _targets(tmp_path)
+    denoiser = {"hidden": 32, "layers": 1, "heads": 4, "anchors": A, "code_dim": C, "anchor_dim": D, "z_dim": 8}
+    cfg = {"data": {"cache_dir": cache, "targets_dir": targets, "num_cloud": 64, "num_workers": 0},
+           "model": {"z_dropout": 0.1, "shape_encoder": {"hidden_dim": 16, "num_points": 64}, "denoiser": denoiser},
+           "training": {"batch_size": 2, "micro_batch": 0, "learning_rate": 0.01, "num_epochs": 1, "save_every": 1,
+                        "checkpoint_dir": str(tmp_path / "base"), "device": "cpu"}}
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["t", "--config", str(path)])
+    main()
+    base = torch.load(tmp_path / "base" / "model_epoch_001.pt", map_location="cpu", weights_only=False)["model"]
+    cfg["model"] = {**cfg["model"], "kind": "head", "local_encoder": {"hidden": 8}, "denoiser": {**denoiser, "local_dim": L}}
+    cfg["data"]["local_points"] = 8
+    cfg["training"] = {**cfg["training"], "num_epochs": 2, "init_from": str(tmp_path / "base" / "model_epoch_001.pt"),
+                       "train_only": ["local_encoder.", "denoiser.local_in.", "null_local"], "checkpoint_dir": str(tmp_path / "frozen")}
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    main()
+    state = torch.load(tmp_path / "frozen" / "model_epoch_002.pt", map_location="cpu", weights_only=False)["model"]
+    assert all(torch.equal(state[k], v) for k, v in base.items())          # code_flow's weights untouched
+    assert state["denoiser.local_in.weight"].abs().sum() > 0               # the joint code input moved off zero

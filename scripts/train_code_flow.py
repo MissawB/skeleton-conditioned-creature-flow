@@ -112,7 +112,15 @@ def main():
     workers = d.get("num_workers", 2)
     loader = DataLoader(train, batch_size=t["batch_size"], sampler=WeightedRandomSampler(weights, len(train)), collate_fn=collate_heads if kind_head else collate_codes,
                         num_workers=workers, persistent_workers=workers > 0)
-    opt = torch.optim.AdamW(flow.parameters(), lr=t["learning_rate"], weight_decay=t.get("weight_decay", 0.0))
+    if t.get("train_only"):    # the rest frozen: only the parameters whose name starts with one of these learn
+        prefixes = tuple(t["train_only"])
+        for name, p in flow.named_parameters():
+            p.requires_grad_(name.startswith(prefixes))
+        trained = sum(p.numel() for p in flow.parameters() if p.requires_grad)
+        if not trained:
+            raise ValueError(f"train_only {list(prefixes)} matches no parameter")
+        print(f"Training only {list(prefixes)}: {trained} parameters, the rest frozen", flush=True)
+    opt = torch.optim.AdamW([p for p in flow.parameters() if p.requires_grad], lr=t["learning_rate"], weight_decay=t.get("weight_decay", 0.0))
     scaler = torch.amp.GradScaler("cuda") if args.mixed_precision == "fp16" and device == "cuda" else None
     start = 1
     if args.resume:
@@ -147,7 +155,7 @@ def main():
                 loss += part_loss.detach()
             if scaler is not None:
                 scaler.unscale_(opt)
-            torch.nn.utils.clip_grad_norm_(flow.parameters(), 1.0)
+            torch.nn.utils.clip_grad_norm_([p for p in flow.parameters() if p.requires_grad], 1.0)
             if scaler is not None:
                 scaler.step(opt)
                 scaler.update()
