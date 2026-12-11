@@ -580,3 +580,45 @@ Pas de guidage : il n'apportait rien au §11.
 - témoin sans code par os nettement moins bon.
 
 Si la reconnaissance reste vers 71 %, le surapprentissage n'était pas ce qui limitait. On passera alors à un code par os plus riche (§11, point 2).
+
+## 13. Résultats du générateur de tête régularisé (2026-12-11, Kaggle, noyau v16)
+
+Le noyau a tourné 59 min sur GPU : 21 min d'entraînement (40 époques à 145 créatures/s), 37 min d'évaluation, puis la mesure. Les 52 créatures retenues et les graines sont les mêmes qu'aux §7, §9 et §11.
+
+**La sonde (60 têtes de test) :**
+
+| Époque | 1 | 2 | **4** | 6 | 10 | 20 | 40 |
+|---|---|---|---|---|---|---|---|
+| Avec codes par os | 0,711 | 0,708 | **0,699** | 0,701 | 0,729 | 0,773 | 0,795 |
+| Codes nuls | 0,712 | 0,708 | 0,704 | 0,705 | 0,732 | 0,776 | 0,797 |
+| Perte d'entraînement | 0,758 | | | | 0,566 | 0,452 | 0,380 |
+
+`best.pt` est l'époque 4. La régularisation n'a pas freiné le surapprentissage : la perte de test remonte dès l'époque 6, comme au §11. L'écart entre les deux lignes reste minuscule, 0,005 au plus contre 0,017 au §11.
+
+**Têtes (époque 4) :**
+
+| Nuage | Chamfer | Perdu > 0,03 | Épaisseur | Tête reconnue |
+|---|---|---|---|---|
+| `généré` | 0,0592 | 36 % | 0,0026 | 65 % |
+| `sans_z` (codes par os nuls) | 0,0562 | 36 % | 0,0026 | 69 % |
+| §11, `généré` (époque 150) | 0,0618 | 39 % | 0,0024 | 71 % |
+| §11, `sans_z` | 0,0682 | 45 % | 0,0023 | 60 % |
+| `appendage_v1` | 0,0509 | 22 % | 0,0086 | 65 % |
+
+**Face aux critères du §12 :**
+- reconnaissance d'au moins 75 % : échoue (65 %) ;
+- Chamfer sous 0,045 : échoue (0,059) ;
+- témoin sans code par os nettement moins bon : **échoue**, il est même un peu meilleur.
+
+**Lecture :**
+- Arrêter tôt rend les têtes un peu moins floues en moyenne : Chamfer de 0,059 contre 0,062, perdu de 36 % contre 39 %. Mais elles ne sont plus propres à leur créature.
+- À l'époque 4, le modèle ne lit presque pas le code par os : le témoin fait aussi bien. Le modèle n'apprend à s'en servir qu'en s'entraînant longtemps, et c'est justement là qu'il surapprend. Les 71 % du §11 avaient ce prix.
+- **Le critère d'arrêt était mal choisi.** La perte de test mesure surtout le débruitage d'ensemble, pas l'identité de la tête. La minimiser choisit un point où le code par os ne sert pas encore.
+- Sur 52 créatures, un point de reconnaissance vaut environ 2 %. L'écart de 65 à 69 % tient donc à 2 créatures : c'est du bruit. L'écart de 60 à 71 % au §11 en représente 6.
+
+**Ce que ça suggère (avis du rédacteur, non testé) :**
+1. **N'entraîner que la voie du code par os.** On gèle le débruiteur de `code_flow` et on n'apprend que l'encodeur local et `local_in`, soit environ 50 000 paramètres au lieu de 30 M. Le débruiteur ne peut plus surapprendre, et toute amélioration doit passer par le code. On suit l'écart de la sonde plutôt que la perte. Coût : environ 1 h de GPU.
+2. **Évaluer les époques 50 et 100 du §11**, dont les poids sont déjà rapatriés. On verrait si les 71 % s'obtiennent avec moins de surapprentissage. Coût : environ 40 min de GPU par époque, aucun entraînement.
+3. Si ni l'un ni l'autre ne dépasse 71 %, passer à un code par os plus riche (§11, point 2).
+
+Rien n'est relancé sur Kaggle sans l'accord de l'utilisateur.
