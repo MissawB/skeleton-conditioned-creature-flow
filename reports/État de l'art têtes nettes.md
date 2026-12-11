@@ -746,3 +746,44 @@ Rien n'est relancé sur Kaggle sans l'accord de l'utilisateur.
 - témoin sans code par os nettement moins bon.
 
 Le témoin vaut ici le §13 sans code (69 %). Si les deux gains s'additionnent, la sonde doit descendre nettement sous 0,69.
+
+## 17. Résultats du générateur de tête en deux étapes (2026-12-11, Kaggle, noyau v18)
+
+Le noyau a tourné 52 min sur GPU : 11 min d'entraînement, 37 min d'évaluation, puis la mesure. `best.pt` est l'époque 38. Les 52 créatures et les graines n'ont pas changé.
+
+**La sonde (60 têtes de test) :**
+
+| Époque | 1 | 10 | 20 | 30 | 40 |
+|---|---|---|---|---|---|
+| Avec codes par os | 0,693 | 0,687 | 0,682 | 0,680 | 0,680 |
+| Codes nuls | 0,700 | 0,698 | 0,698 | 0,698 | 0,698 |
+| Écart | 0,007 | 0,011 | 0,016 | 0,018 | 0,018 |
+
+La sonde descend sous 0,69, mais de peu : 0,680. L'écart plafonne à 0,018, au niveau du §11 (0,017), loin du §15 (0,058).
+
+**Têtes :**
+
+| Nuage | Chamfer | Perdu > 0,03 | Épaisseur | Tête reconnue |
+|---|---|---|---|---|
+| `généré` | 0,0567 | 36 % | 0,0024 | 67 % |
+| `sans_z` (codes par os nuls) | 0,0587 | 36 % | 0,0023 | 67 % |
+| `appendage_v1` | 0,0509 | 22 % | 0,0086 | 65 % |
+
+**Face aux critères du §16 :**
+- reconnaissance d'au moins 75 % : échoue (67 %) ;
+- Chamfer sous 0,045 : échoue (0,057, le meilleur des générateurs de tête mais encore loin) ;
+- témoin sans code par os nettement moins bon : échoue. La reconnaissance est égale, et le Chamfer ne gagne que 3 %.
+
+**Lecture : les deux gains ne s'additionnent pas.**
+- Au §15, les 13 points apportés par le code compensaient surtout un débruiteur pas adapté aux têtes. Une fois le débruiteur adapté, le code n'ajoute presque plus rien. Ce que le code de 16 nombres apprend à transmettre, le débruiteur adapté le devine déjà à partir du squelette de la tête et du code global.
+- **Tous les essais finissent dans la même bande.** E2, le guidage et les §11 à §17 donnent 60 à 71 % de reconnaissance et un Chamfer de 0,057 à 0,068. Les cibles décodées par les mêmes champs, elles, atteignent 90 % et 0,032 (§11). Changer le conditionnement ou l'entraînement déplace les résultats à l'intérieur de cette bande sans en sortir.
+
+**Ce que ça suggère (avis du rédacteur, non testé) :**
+1. **Diagnostiquer avant d'ajouter de la capacité.** On évalue le modèle surappris du §11 (époque 150, déjà rapatrié) sur des créatures d'**entraînement**, avec la même mesure. Deux issues possibles :
+   - Si ses têtes d'entraînement approchent les cibles (environ 90 %), le générateur sait dessiner des têtes nettes. La limite est alors l'information disponible à la génération, et la suite est un code plus riche.
+   - Si elles restent dans la bande (environ 70 %), même en ayant mémorisé ces créatures, la limite est dans l'échantillonnage du flot lui-même (nombre de pas, moyennage des modes) ou dans la normalisation des codes. Ajouter du conditionnement n'y changera rien.
+
+   Cela demande un petit ajout à `eval_head_flow.py` (choisir le jeu d'entraînement). Coût : environ 40 min de GPU, sans entraînement.
+2. Selon l'issue : un code par os plus riche, ou un travail sur l'échantillonnage (plus de pas, autre solveur).
+
+Rien n'est relancé sur Kaggle sans l'accord de l'utilisateur.
