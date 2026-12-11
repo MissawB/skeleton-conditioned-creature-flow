@@ -712,3 +712,37 @@ Le noyau a tourné 54 min sur GPU : 11 min d'entraînement (40 époques à 220 c
 2. Ensuite seulement, un code plus riche (32 nombres), si l'étape 1 plafonne sous 75 %.
 
 Rien n'est relancé sur Kaggle sans l'accord de l'utilisateur.
+
+## 16. Préparation du générateur de tête en deux étapes (2026-12-11, rien n'est encore envoyé)
+
+**L'idée** (§15, point 1) : enchaîner les deux leviers séparés aux §13 et §15.
+1. **Adapter le débruiteur aux têtes seules.** C'est déjà fait : `best.pt` du §13 (époque 4) a une sonde de 0,699 et n'a pas encore surappris.
+2. **Apprendre à lire le code par os**, débruiteur gelé, comme au §15. Seule la voie du code apprend : 50 096 paramètres.
+
+**Ce qui change** (`configs/head_flow_two_steps.yaml`) : un seul réglage diffère du §14, le point de départ. C'est `best.pt` du §13 au lieu de `code_flow` (époque 300). Le reste est identique au §14 :
+- taux d'apprentissage de 0,001 ;
+- 40 époques ;
+- bruit et tirage partiel des points par os ;
+- sonde toutes les 2 époques ;
+- évaluation de `best.pt`.
+
+**Contrôles sur CPU :**
+- Les poids du §13 se chargent dans cette config avec toutes leurs clés (chargement strict).
+- Sur les 60 têtes de la sonde, avec 2 graines, la perte vaut 0,688 avec les codes et 0,694 sans. On retrouve bien le départ attendu, vers 0,69 contre 0,87 au début du §15.
+- Le code n'a pas changé depuis le §14 : la suite de 504 tests passe déjà.
+
+**Noyau Kaggle prévu :** le même qu'aux §12 et §14 (une session, plafond de 120 min) :
+1. l'entraînement, plafonné à 40 min ;
+2. l'évaluation de validation avec `best.pt`, sans les cibles ;
+3. la mesure des têtes.
+
+**Durée estimée :** environ 1 h, comme le noyau v17.
+
+**Ce qu'il faudra envoyer :** une nouvelle version du paquet de code `creature-body-code`. Les poids de `code_flow` n'y sont plus, car ils ne servent plus. Ils sont remplacés par ceux du §13 (`head_flow_reg/best.pt`, 122 Mo, sans l'état de l'optimiseur). Les champs de l'essai 15 (27 Mo) restent. Aucune nouvelle donnée.
+
+**Critères :**
+- reconnaissance d'au moins 75 % ;
+- Chamfer sous 0,045 ;
+- témoin sans code par os nettement moins bon.
+
+Le témoin vaut ici le §13 sans code (69 %). Si les deux gains s'additionnent, la sonde doit descendre nettement sous 0,69.
