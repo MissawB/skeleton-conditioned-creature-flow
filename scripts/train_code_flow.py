@@ -78,7 +78,8 @@ def main():
     kind_head = cfg["model"].get("kind") == "head"
     if kind_head:
         from data.axl.head_code_dataset import HeadCodeDataset, collate_heads
-        train = HeadCodeDataset(d["cache_dir"], d["targets_dir"], "train", num_cloud=d.get("num_cloud", 2048), local_points=d.get("local_points", 64))
+        train = HeadCodeDataset(d["cache_dir"], d["targets_dir"], "train", num_cloud=d.get("num_cloud", 2048), local_points=d.get("local_points", 64),
+                                local_jitter=d.get("local_jitter", 0.0), local_keep=d.get("local_keep", 1.0))
         if d.get("overfit"):
             train = HeadCodeDataset(d["cache_dir"], d["targets_dir"], "train", uuids=set(sorted(train.heads)[:d["overfit"]]),
                                     num_cloud=d.get("num_cloud", 2048), local_points=d.get("local_points", 64), heads=train.heads)
@@ -128,7 +129,7 @@ def main():
         print(f"Head weight {head_weight}: {with_head}/{len(train)} creatures with head joints", flush=True)
     print(f"{len(train)} train creatures ({int((train.groups == 'animal').sum())} animals), "
           f"{sum(p.numel() for p in flow.parameters()) / 1e6:.2f} M parameters, {device}", flush=True)
-    began, last = time.time(), 0.0
+    began, last, best = time.time(), 0.0, math.inf
     for epoch in range(start, epochs + 1):
         lr = t["learning_rate"] * 0.5 * (1 + math.cos(math.pi * (epoch - 1) / max(epochs, 1)))
         for group in opt.param_groups:
@@ -163,6 +164,10 @@ def main():
         if kind_head and probe is not None and (epoch % d.get("probe_every", 10) == 0 or epoch == epochs or over or epoch == start):
             with_codes, without = joint_code_gain(flow, {k: v.to(device) for k, v in probe.items()})
             print(f"Probe epoch {epoch:03d} | loss with joint codes {with_codes:.4f} | null codes {without:.4f}", flush=True)
+            if t.get("keep_best") and with_codes < best:    # early stopping on the probe: the weights alone, about 120 MB
+                best = with_codes
+                torch.save({"model": flow.state_dict(), "epoch": epoch, "probe": with_codes, "config": cfg}, os.path.join(ckpt_dir, "best.pt"))
+                print(f"Best probe so far: epoch {epoch:03d}, saved best.pt", flush=True)
         if over:
             print(f"Time budget reached after epoch {epoch}", flush=True)
             break

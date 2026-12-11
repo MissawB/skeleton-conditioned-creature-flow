@@ -24,11 +24,12 @@ def normalize_stats(targets: dict) -> dict:
 
 class _Block(nn.Module):
     """AdaLN attention over the tokens of each joint, then over the joints' code tokens, then a feed-forward."""
-    def __init__(self, hidden: int, heads: int):
+    def __init__(self, hidden: int, heads: int, dropout: float = 0.0):
         super().__init__()
-        self.within = nn.MultiheadAttention(hidden, heads, batch_first=True)
-        self.between = nn.MultiheadAttention(hidden, heads, batch_first=True)
+        self.within = nn.MultiheadAttention(hidden, heads, batch_first=True, dropout=dropout)
+        self.between = nn.MultiheadAttention(hidden, heads, batch_first=True, dropout=dropout)
         self.ffn = nn.Sequential(nn.Linear(hidden, 4 * hidden), nn.GELU(), nn.Linear(4 * hidden, hidden))
+        self.drop = nn.Dropout(dropout)    # on the feed-forward's output: no weight renamed, old checkpoints still load
         self.norms = nn.ModuleList([nn.LayerNorm(hidden, elementwise_affine=False) for _ in range(3)])
         self.modulation = nn.Linear(hidden, 6 * hidden)
         nn.init.zeros_(self.modulation.weight)
@@ -48,11 +49,11 @@ class _Block(nn.Module):
         padded[joint_mask] = codes
         attended = self.between(padded, padded, padded, key_padding_mask=~joint_mask, need_weights=False)[0]
         x = torch.cat([x[:, :1] + attended[joint_mask][:, None], x[:, 1:]], dim=1)
-        return x + self.ffn(self.norms[2](x) * scale(4) + shift(4))
+        return x + self.drop(self.ffn(self.norms[2](x) * scale(4) + shift(4)))
 
 class BoneCodeDenoiser(nn.Module):
     def __init__(self, hidden: int = 256, layers: int = 6, heads: int = 8, anchors: int = 16, code_dim: int = 128,
-                 anchor_dim: int = 64, z_dim: int = 64, skeleton_layers: int = 2, local_dim: int = 0):
+                 anchor_dim: int = 64, z_dim: int = 64, skeleton_layers: int = 2, local_dim: int = 0, dropout: float = 0.0):
         super().__init__()
         self.anchors, self.code_dim, self.anchor_dim, self.z_dim, self.local_dim = anchors, code_dim, anchor_dim, z_dim, local_dim
         self.code_in = nn.Linear(code_dim, hidden)
@@ -66,7 +67,7 @@ class BoneCodeDenoiser(nn.Module):
             nn.init.zeros_(self.local_in.weight)
             nn.init.zeros_(self.local_in.bias)
         self.cond_norm = nn.LayerNorm(hidden)       # unnormalised AdaLN conditions wrecked the step 2a runs around epoch 6
-        self.blocks = nn.ModuleList([_Block(hidden, heads) for _ in range(layers)])
+        self.blocks = nn.ModuleList([_Block(hidden, heads, dropout) for _ in range(layers)])   # dropout: inside the blocks, no new weights
         self.final = nn.LayerNorm(hidden)
         self.code_out = nn.Linear(hidden, code_dim)
         self.anchor_out = nn.Linear(hidden, 3 + anchor_dim)

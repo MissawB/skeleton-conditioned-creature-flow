@@ -177,3 +177,62 @@ def test_joint_code_gain_compares_on_the_same_noise_and_restores_the_flow():
     awake = _head_flow(local_dropout=0.1, awake=True)
     a, b = joint_code_gain(awake, batch, seeds=2)
     assert a != b
+
+
+def test_denoiser_dropout_loads_old_weights_and_is_off_in_eval():
+    torch.manual_seed(0)
+    old = BoneCodeDenoiser(hidden=32, layers=1, heads=4, anchors=A, code_dim=C, anchor_dim=D, z_dim=8)
+    new = BoneCodeDenoiser(hidden=32, layers=1, heads=4, anchors=A, code_dim=C, anchor_dim=D, z_dim=8, dropout=0.5)
+    new.load_state_dict(old.state_dict())          # strict: dropout renames no weight
+    for block in (*old.blocks, *new.blocks):       # wake the blocks, whose modulation starts at zero
+        torch.nn.init.normal_(block.modulation.weight, std=0.1)
+    new.load_state_dict(old.state_dict())
+    old.eval(), new.eval()
+    b = _batch()
+    args = (b["codes"], b["positions"], b["latents"], torch.full((1,), 0.3), b["joints"], b["parents"], b["presence"], b["joint_mask"], torch.zeros(1, 8))
+    for x, y in zip(old(*args), new(*args)):
+        assert torch.allclose(x, y, atol=1e-6)
+
+
+def test_augment_local_keeps_padding_and_a_share_of_the_points():
+    from data.axl.head_code_dataset import augment_local
+    local = torch.zeros(3, 10, 3)
+    local[0, :10] = torch.randn(10, 3)
+    local[1, :4] = torch.randn(4, 3)
+    count = torch.tensor([10, 4, 0])
+    out, n = augment_local(local, count, np.random.default_rng(0), 0.0, 0.5)
+    assert 5 <= int(n[0]) <= 10 and 2 <= int(n[1]) <= 4 and int(n[2]) == 0
+    for j in range(2):                        # without noise: some of its own points, padding zero
+        kept = out[j, :int(n[j])]
+        assert all(any(torch.equal(p, q) for q in local[j, :int(count[j])]) for p in kept)
+        assert (out[j, int(n[j]):] == 0).all()
+    assert (out[2] == 0).all()
+    noisy, m = augment_local(local, count, np.random.default_rng(0), 0.1, 1.0)
+    assert m.tolist() == [10, 4, 0] and (noisy[0] != local[0]).any() and (noisy[2] == 0).all()
+
+
+def test_train_head_flow_regularised_keeps_the_best_probe(tmp_path, monkeypatch):
+    import sys, yaml
+    import data.axl.head_code_dataset as hcd
+    from scripts.train_code_flow import main
+    import data.axl.code_targets as ct
+    monkeypatch.setattr(hcd, "head_joint_mask", _head_of_last_joint)
+    cache, targets = _targets(tmp_path)
+    plain = hcd.HeadCodeDataset
+    monkeypatch.setattr(hcd, "HeadCodeDataset", lambda c, t, split, **kw: plain(c, t, "train", **kw))   # the fixture has no test split
+    load = ct.load_targets
+    monkeypatch.setattr(ct, "load_targets", lambda folder, split: load(folder, "train"))
+    denoiser = {"hidden": 32, "layers": 1, "heads": 4, "anchors": A, "code_dim": C, "anchor_dim": D, "z_dim": 8, "local_dim": L, "dropout": 0.1}
+    cfg = {"data": {"cache_dir": cache, "targets_dir": targets, "num_cloud": 64, "num_workers": 0, "local_points": 8,
+                    "local_jitter": 0.05, "local_keep": 0.5, "probe": 4, "probe_every": 1},
+           "model": {"kind": "head", "z_dropout": 0.1, "shape_encoder": {"hidden_dim": 16, "num_points": 64},
+                     "local_encoder": {"hidden": 8}, "denoiser": denoiser},
+           "training": {"batch_size": 2, "micro_batch": 0, "learning_rate": 0.001, "weight_decay": 0.01, "num_epochs": 2,
+                        "save_every": 1000, "keep_best": True, "checkpoint_dir": str(tmp_path / "reg"), "device": "cpu"}}
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["t", "--config", str(path)])
+    main()
+    best = torch.load(tmp_path / "reg" / "best.pt", map_location="cpu", weights_only=False)
+    assert "optimizer" not in best and best["epoch"] in (1, 2) and np.isfinite(best["probe"])
+    assert (tmp_path / "reg" / "model_epoch_002.pt").exists() and not (tmp_path / "reg" / "model_epoch_001.pt").exists()

@@ -1,0 +1,46 @@
+# §12 of reports/État de l'art têtes nettes.md: the head generator of §10 (head_flow.yaml), regularised. In §11 its test loss
+# was lowest at epoch 10 and rose 20 % after; here dropout in the denoiser, a heavier weight decay, noise and dropped points
+# on the joint codes' input, 40 epochs, and the weights kept at the lowest probe loss (best.pt) for the evaluation.
+# Below, the comment of head_flow.yaml.
+# §10 of reports/État de l'art têtes nettes.md: the head code generator with a code per bone. The head crop of each creature
+# (own head subtree plus its neck joint), trial 15 targets, each joint conditioned by 16 numbers read from its own 64 points
+# in its frame. Starts from code_flow (epoch 300): same denoiser, the joint code input added at zero.
+# targets_dir is where the Kaggle kernel mounts them; on the PC they are in data/cache/axl_code_targets_t15_full
+data:
+  cache_dir: "data/cache/axl"
+  targets_dir: "data/cache/axl_code_targets"
+  animal_ratio: 0.7
+  num_cloud: 2048
+  local_points: 64
+  probe: 64                 # test creatures the loss with and without joint codes is printed on
+  probe_every: 2            # 1.4 s on the GPU: cheap enough to pick the epoch finely
+  local_jitter: 0.05        # noise on the joint points, in units of the joint's scale
+  local_keep: 0.5           # each joint keeps a random share of its points, between half and all
+  num_workers: 4            # a head item costs about 25 ms on the CPU: two workers would starve the GPU
+model:
+  kind: "head"
+  z_dropout: 0.1
+  local_dropout: 0.1        # the null joint codes: the control without them, and guidance on them
+  local_encoder:
+    hidden: 64
+  denoiser:
+    hidden: 384
+    layers: 8
+    heads: 8
+    anchors: 8
+    code_dim: 128
+    anchor_dim: 32
+    z_dim: 64
+    dropout: 0.1
+    local_dim: 16           # 16 numbers a joint against 128 + 8 x 35 = 408 in its target: a bottleneck, not a copy
+training:
+  init_from: "checkpoints/code_flow/model_epoch_300.pt"
+  batch_size: 32
+  micro_batch: 0
+  learning_rate: 0.0001
+  weight_decay: 0.01
+  num_epochs: 40
+  save_every: 1000          # only the last epoch, with the optimizer (370 MB)
+  keep_best: true           # best.pt: the weights at the lowest probe loss
+  checkpoint_dir: "checkpoints/head_flow_reg"
+  device: "cuda"

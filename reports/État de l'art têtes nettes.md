@@ -536,3 +536,47 @@ Les têtes réelles ont une épaisseur de 0,0036.
 3. Le guidage n'est pas à poursuivre sur ce modèle.
 
 Rien n'est relancé sur Kaggle sans l'accord de l'utilisateur.
+
+## 12. Préparation du générateur de tête régularisé (2026-12-11, rien n'est encore envoyé)
+
+**Pourquoi.** Au §11, la perte sur les têtes de test était au plus bas à l'époque 10, puis remontait de 20 %. Or c'est l'époque 150, la plus surapprise, qui a été évaluée. Cet essai garde le même modèle et la même mesure. Il ne change que la manière d'entraîner, pour savoir si les 71 % de reconnaissance montent quand on enlève le surapprentissage.
+
+**Ce qui change** (`configs/head_flow_reg.yaml`) :
+
+| | §10–§11 | Ici |
+|---|---|---|
+| Époques | 150 | 40 (taux d'apprentissage en cosinus sur 40) |
+| Dropout dans le débruiteur | aucun | 0,1 (attention et sortie du bloc) |
+| Décroissance des poids | 0,00001 | 0,01 |
+| Points des codes par os | 64 tirés au hasard | idem, plus un bruit de 0,05 (à l'échelle de l'os) et seulement 50 à 100 % des points gardés |
+| Sonde de perte | toutes les 10 époques | toutes les 2 époques |
+| Point évalué | le dernier | `best.pt` : celui où la sonde est la plus basse |
+
+- Les augmentations ne touchent que l'entrée du code par os, jamais les cibles. Une déformation du squelette aurait changé les codes à prédire.
+- Le dropout est placé sans renommer aucun poids : les poids de `code_flow` se chargent toujours tels quels. Un test le vérifie.
+- La sonde porte sur 60 têtes du jeu de test, et l'évaluation sur les 60 créatures de validation. Choisir l'époque sur la sonde ne biaise donc pas la mesure.
+
+**Contrôles sur CPU :**
+- La suite complète passe (503 tests, 2 ignorés). Elle compte 3 nouveaux tests :
+  - le dropout n'empêche pas le chargement des anciens poids, et ne change rien en mode évaluation ;
+  - l'augmentation garde le remplissage et une part des propres points de l'os ;
+  - l'entraînement garde `best.pt` sans l'état de l'optimiseur.
+- Sur de vraies créatures d'entraînement : les poids de `code_flow` se chargent sans clé manquante ni en trop, un exemple augmenté coûte 6 ms, et la perte est finie.
+
+**Noyau Kaggle prévu** (une session, plafond 120 min) :
+1. L'entraînement : 40 époques, plafonné à 40 min. Il devrait durer environ 17 min à la vitesse du §11.
+2. L'évaluation de validation avec `best.pt`, sans les cibles. Le plafond est connu (§11), et cela économise un tiers du décodage.
+3. La mesure des têtes.
+
+Pas de guidage : il n'apportait rien au §11.
+
+**Durée estimée :** environ 1 h. Le décodage des champs domine : 38 min pour l'évaluation sans cibles au §11.
+
+**Ce qu'il faudra envoyer :** une nouvelle version du paquet de code `creature-body-code`, avec les mêmes poids qu'au §10 (`code_flow` époque 300, champs de l'essai 15). Aucune nouvelle donnée.
+
+**Critères :**
+- reconnaissance d'au moins 75 % ;
+- Chamfer sous 0,045 ;
+- témoin sans code par os nettement moins bon.
+
+Si la reconnaissance reste vers 71 %, le surapprentissage n'était pas ce qui limitait. On passera alors à un code par os plus riche (§11, point 2).

@@ -51,11 +51,30 @@ def local_clouds(points: np.ndarray, owners: np.ndarray, joints: np.ndarray, par
     return local, count
 
 
+def augment_local(local: torch.Tensor, count: torch.Tensor, rng: np.random.Generator, jitter: float, keep: float) -> tuple:
+    """Joint points with gaussian noise of std jitter, each joint keeping a random share in [keep, 1] of its points (at least one)."""
+    local, count = local.clone(), count.clone()
+    for n in range(len(count)):
+        c = int(count[n])
+        if not c:
+            continue
+        m = max(1, int(round(c * rng.uniform(keep, 1.0))))
+        pts = local[n, rng.permutation(c)[:m]]
+        local[n] = 0.0
+        local[n, :m] = pts + torch.from_numpy(rng.normal(0.0, jitter, pts.shape).astype(np.float32)) if jitter else pts
+        count[n] = m
+    return local, count
+
+
 class HeadCodeDataset(Dataset):
     """The creatures of a split that have a head and code targets; heads given as {uuid: (J,) bool} replace the search."""
     def __init__(self, cache_dir: str, targets_dir: str, split: str, uuids: Optional[set] = None, num_cloud: int = 2048,
-                 local_points: int = LOCAL_POINTS, heads: Optional[dict] = None):
+                 local_points: int = LOCAL_POINTS, heads: Optional[dict] = None, local_jitter: float = 0.0,
+                 local_keep: float = 1.0):
         super().__init__()
+        # training augmentation that leaves the targets as they are: noise on the joint points (in units of the joint's
+        # scale) and a random share of them dropped (kept between local_keep and all); item() uses neither
+        self.local_jitter, self.local_keep = local_jitter, local_keep
         self.axl = AXLDataset(cache_dir, split, augment=False, appendages=True)
         self.num_cloud, self.local_points = num_cloud, local_points
         self.targets = load_targets(targets_dir, split)
@@ -88,7 +107,11 @@ class HeadCodeDataset(Dataset):
                 "codes": tensor(t["codes"][index]), "positions": tensor(t["positions"][index]), "latents": tensor(t["latents"][index])}
 
     def __getitem__(self, n: int) -> dict:
-        return self.item(n, np.random.default_rng(np.random.randint(2 ** 31)))
+        rng = np.random.default_rng(np.random.randint(2 ** 31))
+        out = self.item(n, rng)
+        if self.local_jitter or self.local_keep < 1.0:
+            out["local"], out["local_count"] = augment_local(out["local"], out["local_count"], rng, self.local_jitter, self.local_keep)
+        return out
 
 
 def collate_heads(batch: list) -> dict:
