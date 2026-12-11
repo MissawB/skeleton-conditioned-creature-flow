@@ -668,3 +668,47 @@ Le reste ne change pas :
 - témoin sans code par os nettement moins bon.
 
 Si l'écart avec le témoin reste faible, le code de 16 nombres porte trop peu d'information sur la tête. On passera alors à un code plus riche (§11, point 2).
+
+## 15. Résultats du générateur de tête à débruiteur gelé (2026-12-11, Kaggle, noyau v17)
+
+Le noyau a tourné 54 min sur GPU : 11 min d'entraînement (40 époques à 220 créatures/s), 34 min d'évaluation, puis la mesure. Les 52 créatures et les graines sont les mêmes qu'aux sections précédentes. `best.pt` est l'époque 30.
+
+**La sonde (60 têtes de test) :**
+
+| Époque | 1 | 10 | 20 | **30** | 40 |
+|---|---|---|---|---|---|
+| Avec codes par os | 0,873 | 0,844 | 0,828 | **0,825** | 0,825 |
+| Codes nuls | 0,946 | 0,888 | 0,883 | 0,883 | 0,883 |
+| Écart | 0,073 | 0,045 | 0,055 | 0,058 | 0,058 |
+
+- **Aucun surapprentissage :** la perte de test baisse puis se stabilise.
+- **L'écart est trois fois plus grand qu'au §11** (0,058 contre 0,017), et dix fois plus qu'au §13.
+- **Mais toute la courbe est plus haute** : 0,83 contre 0,69 à 0,70 aux §11 et §13. Le débruiteur de `code_flow` a été entraîné sur des squelettes entiers. Gelé, il ne s'adapte jamais aux squelettes réduits à la tête : sa perte y était de 0,93 au départ (§10). Dans les §11 et §13, l'entraînement complet corrigeait cela dès la première époque.
+
+**Têtes (époque 30) :**
+
+| Nuage | Chamfer | Perdu > 0,03 | Épaisseur | Tête reconnue |
+|---|---|---|---|---|
+| `généré` | 0,0628 | 39 % | 0,0026 | 69 % |
+| `sans_z` (codes par os nuls) | 0,0780 | 55 % | 0,0029 | 56 % |
+| §11, `généré` (époque 150) | 0,0618 | 39 % | 0,0024 | 71 % |
+| §13, `généré` (époque 4) | 0,0592 | 36 % | 0,0026 | 65 % |
+| `appendage_v1` | 0,0509 | 22 % | 0,0086 | 65 % |
+
+**Face aux critères du §14 :**
+- reconnaissance d'au moins 75 % : échoue (69 %) ;
+- Chamfer sous 0,045 : échoue (0,063) ;
+- témoin sans code par os nettement moins bon : **tenu, et plus nettement que jamais**. Il gagne 13 points de reconnaissance (7 créatures sur 52), et le Chamfer baisse de 20 %.
+
+**Lecture :**
+- **Le code par os porte bien l'identité de la tête.** Il l'apporte sans aucun surapprentissage, à 50 000 paramètres. Le doute du §13 est levé : le code de 16 nombres n'est pas trop pauvre pour être utile.
+- **Ce qui manque maintenant, c'est un débruiteur adapté aux têtes seules.** Le témoin fait 56 %, moins bien qu'E2 (60 %), qui générait le squelette entier. On part donc d'une base plus faible, et le code rattrape à peine le §11.
+- Les deux leviers sont donc séparables :
+  - adapter le débruiteur aux têtes : c'est ce que faisaient les premières époques des §11 et §13 ;
+  - apprendre à lire le code : c'est ce que fait ce run, sans surapprendre.
+
+**Ce que ça suggère (avis du rédacteur, non testé) :**
+1. **Les deux étapes à la suite.** On part de `best.pt` du §13 (époque 4) : il est déjà adapté aux têtes, pas encore surappris, et sa sonde vaut 0,699. On le gèle, puis on entraîne seulement la voie du code par os, comme ici. Si les deux gains s'additionnent, la sonde devrait descendre nettement sous 0,69, et la reconnaissance dépasser 71 %. Les poids sont déjà rapatriés (`build/kaggle_e5/out/out/head_flow_reg/best.pt`, 122 Mo) et le code est prêt (`train_only`). Il suffit d'une config et d'envoyer ces poids. Coût : environ 1 h de GPU.
+2. Ensuite seulement, un code plus riche (32 nombres), si l'étape 1 plafonne sous 75 %.
+
+Rien n'est relancé sur Kaggle sans l'accord de l'utilisateur.
