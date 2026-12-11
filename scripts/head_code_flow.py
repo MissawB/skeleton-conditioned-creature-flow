@@ -97,6 +97,7 @@ def main():
     parser.add_argument("--clouds", default="build/local_t15_full/val.npz", help="saved clouds of scripts/eval_code_flow.py")
     parser.add_argument("--reference", default="data/cache/haze/kaggle058_val_8192.npz", help="real clouds and appendage_v1")
     parser.add_argument("--cache-dir", default="data/cache/axl")
+    parser.add_argument("--split", default="test", help="split of the creatures (train: scripts/head_reference.py, §18)")
     parser.add_argument("--min-head", type=int, default=100, help="fewest real head points for a creature to count")
     parser.add_argument("--max-head-share", type=float, default=0.6, help="a head holding more of the creature is its body")
     parser.add_argument("--plate-rows", type=int, default=12)
@@ -111,8 +112,9 @@ def main():
     uuids = [str(u) for u in saved["uuids"]]
     assert uuids == [str(u) for u in reference["uuids"]], "saved clouds and reference list different creatures"
     # a source counts only when every creature has its cloud (eval_code_flow numbers each source's clouds on its own)
-    sources = tuple(s for s in SOURCES if s == "appendage_v1" or sum(k.startswith(f"{s}_") for k in saved.keys()) == len(uuids))
-    ds = AXLDataset(args.cache_dir, "test", augment=False, appendages=True)
+    # appendage_v1 counts only when the reference holds its clouds (the kaggle058 sets, not scripts/head_reference.py)
+    sources = tuple(s for s in SOURCES if (s == "appendage_v1" and "gen" in reference.files) or sum(k.startswith(f"{s}_") for k in saved.keys()) == len(uuids))
+    ds = AXLDataset(args.cache_dir, args.split, augment=False, appendages=True)
     index = {str(u): k for k, u in enumerate(ds.uuids)}
 
     scores = {s: [] for s in sources}
@@ -128,7 +130,7 @@ def main():
             skipped[u] = f"{len(real)} real head points of {len(real_cloud)}"
             continue
         clouds = {"généré": saved.get(f"généré_{n}"), "cible": saved.get(f"cible_{n}"), "sans_z": saved.get(f"sans_z_{n}"),
-                  "appendage_v1": reference["gen"][n].astype(np.float32)}
+                  "appendage_v1": reference["gen"][n].astype(np.float32) if "gen" in reference.files else None}
         heads = {"réel": real}
         for s in sources:
             cloud = clouds[s]

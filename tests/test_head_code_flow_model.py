@@ -263,3 +263,17 @@ def test_train_head_flow_frozen_learns_only_the_joint_code_path(tmp_path, monkey
     state = torch.load(tmp_path / "frozen" / "model_epoch_002.pt", map_location="cpu", weights_only=False)["model"]
     assert all(torch.equal(state[k], v) for k, v in base.items())          # code_flow's weights untouched
     assert state["denoiser.local_in.weight"].abs().sum() > 0               # the joint code input moved off zero
+
+
+def test_head_reference_draws_train_creatures_with_a_head(tmp_path, monkeypatch):
+    import sys
+    import data.axl.code_dataset as cd
+    from scripts.head_reference import main
+    cache, targets = _targets(tmp_path)
+    monkeypatch.setattr(cd, "head_joint_mask", _head_of_last_joint)
+    out = tmp_path / "ref.npz"
+    monkeypatch.setattr(sys, "argv", ["t", "--split", "train", "--count", "1", "--cache-dir", cache, "--targets-dir", targets, "--out", str(out)])
+    main()
+    ref = np.load(out)
+    assert ref["real"].shape == (1, 8192, 3) and "gen" not in ref.files
+    assert ref["uuids"].shape == ref["indices"].shape == ref["groups"].shape == (1,)

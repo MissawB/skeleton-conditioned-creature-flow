@@ -787,3 +787,33 @@ La sonde descend sous 0,69, mais de peu : 0,680. L'écart plafonne à 0,018, au 
 2. Selon l'issue : un code par os plus riche, ou un travail sur l'échantillonnage (plus de pas, autre solveur).
 
 Rien n'est relancé sur Kaggle sans l'accord de l'utilisateur.
+
+## 18. Préparation du diagnostic sur les créatures d'entraînement (2026-12-11, rien n'est encore envoyé)
+
+**La question** (§17, point 1) : le générateur sait-il seulement dessiner des têtes nettes ? Tous les essais plafonnent entre 60 et 71 % de reconnaissance, alors que les cibles atteignent 90 %. On mesure donc les têtes du modèle le plus surappris, celui du §11 à l'époque 150, sur des créatures qu'il a vues à l'entraînement.
+- **S'il approche les cibles,** il sait dessiner des têtes nettes. Ce qui manque est alors l'information disponible à la génération.
+- **S'il reste vers 70 % sur des créatures qu'il a mémorisées,** la limite est dans l'échantillonnage du flot ou dans la normalisation des codes.
+
+**Ce qui est ajouté :**
+- `scripts/head_reference.py` tire au hasard (graine 0) 60 créatures d'entraînement qui ont une tête et des cibles. Pour chacune, il garde le nuage réel dense de 8 192 points, tiré comme pour les références de validation (squelette à appendices, suréchantillonnage 4). Le script tourne dans le noyau, sur les données déjà en ligne : aucune donnée n'est à envoyer.
+- `eval_head_flow.py` et `head_code_flow.py` reçoivent une option `--split` (`test` par défaut, donc inchangé), et le premier une option `--reference`. Sans nuage d'`appendage_v1` dans la référence, la mesure omet simplement cette source.
+
+**Contrôles sur CPU :**
+- La suite complète passe (505 tests, 2 ignorés). Un nouveau test couvre `head_reference.py`.
+- La chaîne entière tourne sur 3 créatures d'entraînement, à résolution réduite : référence, puis évaluation avec les cibles, puis mesure.
+
+**Noyau Kaggle prévu** (une session, plafond de 120 min) :
+1. La référence des 60 créatures d'entraînement.
+2. L'évaluation du §11, époque 150, **avec** les cibles, car le plafond sur ces créatures n'est pas connu. Trois nuages par créature : généré, sans code par os, cible.
+3. La mesure des têtes.
+
+**Durée estimée :** environ 1 h, comme la première évaluation du §11 avec cibles (54 min).
+
+**Ce qu'il faudra envoyer :** une nouvelle version du paquet de code `creature-body-code`. Il contient les poids du §11 à l'époque 150 sans l'état de l'optimiseur (123 Mo) et les champs de l'essai 15 (27 Mo).
+
+**Lecture prévue :**
+
+| Têtes d'entraînement, `généré` | Conclusion |
+|---|---|
+| Proche de `cible` (≥ 85 %, Chamfer vers 0,035) | Le générateur sait dessiner ; il faut plus d'information (code par os plus riche) |
+| Vers 70 %, Chamfer vers 0,06 | La limite est dans l'échantillonnage ou la normalisation ; plus de conditionnement n'y fera rien |

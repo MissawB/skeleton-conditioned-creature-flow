@@ -38,6 +38,8 @@ def main():
     parser.add_argument("--fields-config", required=True)
     parser.add_argument("--fields-checkpoint", required=True)
     parser.add_argument("--set", choices=("val", "eval"), default="val")
+    parser.add_argument("--split", default="test", help="split of the creatures (train: scripts/head_reference.py, §18)")
+    parser.add_argument("--reference", default=None, help="real clouds listing the creatures (default: the kaggle058 set)")
     parser.add_argument("--guidance", type=float, default=1.0, help="guidance on the joint codes (1: none)")
     parser.add_argument("--skip-targets", action="store_true")
     parser.add_argument("--resolution", type=int, default=256)
@@ -57,13 +59,13 @@ def main():
     flow.load_state_dict(torch.load(path, map_location="cpu", weights_only=False)["model"])
     ae = build_model(fields_cfg).to(_device).eval()
     ae.load_state_dict(torch.load(args.fields_checkpoint, map_location="cpu", weights_only=False)["model"])
-    reference = np.load(f"data/cache/haze/kaggle058_{args.set}_8192.npz")
+    reference = np.load(args.reference or f"data/cache/haze/kaggle058_{args.set}_8192.npz")
     uuids = [str(u) for u in reference["uuids"]][:args.limit or None]
     from data.axl.dataset import AXLDataset
-    probe = AXLDataset(d["cache_dir"], "test", augment=False, appendages=True)
+    probe = AXLDataset(d["cache_dir"], args.split, augment=False, appendages=True)
     index_of = {str(u): k for k, u in enumerate(probe.uuids)}
     heads = {u: head_joint_mask(probe, index_of[u]) for u in uuids}
-    ds = HeadCodeDataset(d["cache_dir"], d["targets_dir"], "test", uuids=set(uuids), num_cloud=d.get("num_cloud", 2048),
+    ds = HeadCodeDataset(d["cache_dir"], d["targets_dir"], args.split, uuids=set(uuids), num_cloud=d.get("num_cloud", 2048),
                          local_points=d.get("local_points", 64), heads=heads)
     position = {u: n for n, (u, _) in enumerate(ds.items)}
     clouds, without_head = {}, []
@@ -97,7 +99,7 @@ def main():
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     np.savez(f"{args.out}.npz", uuids=np.array(uuids), **{k: v for k, v in clouds.items() if v is not None})
     with open(f"{args.out}.json", "w", encoding="utf-8") as f:
-        json.dump({"checkpoint": path, "guidance": args.guidance, "creatures": len(uuids), "without_head": without_head}, f, indent=1)
+        json.dump({"checkpoint": path, "split": args.split, "guidance": args.guidance, "creatures": len(uuids), "without_head": without_head}, f, indent=1)
     print(f"{len(uuids)} creatures, {len(without_head)} without a head", flush=True)
 
 
