@@ -308,3 +308,15 @@ def test_head_seed_spread_separates_pinned_from_free_samples():
     assert pinned["between"] == 0 and abs(pinned["to_target"] - 0.5) < 1e-9 and abs(pinned["mean_to_target"] - 0.5) < 1e-9
     free = spread([rng.standard_normal((2000, 4)) for _ in range(4)])    # independent draws around the target
     assert abs(free["between"] - np.sqrt(2)) < 0.05 and free["mean_to_target"] < 0.6
+
+
+def test_head_encoder_ceiling_mixes_only_the_named_parts_of_the_head_joints():
+    from scripts.head_encoder_ceiling import mixed_codes
+    target = (torch.zeros(1, 4, 3), (torch.zeros(1, 4, 2, 3), torch.zeros(1, 4, 2, 5)))
+    encoded = (torch.ones(1, 4, 3), (torch.ones(1, 4, 2, 3), torch.ones(1, 4, 2, 5)))
+    codes, (positions, latents) = mixed_codes(target, encoded, np.array([1, 3]), ("latents",))
+    assert codes.abs().sum() == 0 and positions.abs().sum() == 0
+    assert latents[0, [1, 3]].eq(1).all() and latents[0, [0, 2]].eq(0).all()
+    assert target[1][1].abs().sum() == 0                                  # the target is left untouched
+    whole = mixed_codes(target, encoded, np.array([2]), ("codes", "positions", "latents"))
+    assert whole[0][0, 2].eq(1).all() and whole[0][0, 0].eq(0).all() and whole[1][0][0, 2].eq(1).all()

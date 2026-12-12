@@ -856,7 +856,7 @@ Le premier test peut tourner sur CPU, sur une dizaine de créatures et à résol
 **Le test.** Nouveau script `scripts/head_code_noise.py`. On prend les 20 premières créatures d'entraînement de la référence du §19 et le modèle du §11 à l'époque 150. Pour chaque créature, on remplace les codes des os de la tête de plusieurs façons, on décode à la résolution 128, puis on mesure avec `head_code_flow.py`, qui reçoit une option `--sources`. Les variantes :
 - `cible` et `généré`, comme au §19 ;
 - `bruit_0.5` et `bruit_1` : la cible plus un bruit gaussien de 0,5 ou 1 fois l'écart quadratique de l'erreur du générateur, dimension par dimension, mesuré sur ces mêmes têtes ;
-- `gen_codes`, `gen_positions`, `gen_latents` : la cible avec une seule des trois parties prise dans la tête générée. Chaque os porte un code de 16 nombres, et 8 ancres, chacune avec une position et un latent de 32 nombres ;
+- `gen_codes`, `gen_positions`, `gen_latents` : la cible avec une seule des trois parties prise dans la tête générée. Chaque os porte un code de 128 nombres, et 8 ancres, chacune avec une position et un latent de 32 nombres ;
 - `pas_200` : la tête générée avec 200 pas d'Euler au lieu de 50.
 
 Environ 50 min de CPU. La suite complète passe (506 tests, 2 ignorés, avec un nouveau test des fonctions du script).
@@ -865,7 +865,7 @@ Environ 50 min de CPU. La suite complète passe (506 tests, 2 ignorés, avec un 
 
 | Partie | Écart quadratique de l'erreur |
 |---|---|
-| Codes (16 par os) | 0,74 |
+| Codes (128 par os) | 0,74 |
 | Positions des ancres | 1,09 |
 | Latents des ancres (8 × 32 par os) | 1,01 |
 
@@ -927,7 +927,7 @@ Les trois colonnes mesurées collent à ce modèle. Pour les latents, on trouve 
 **Lecture : les deux explications du §20 jouent, à parts égales.**
 - **Le conditionnement ne fixe pas les latents.** D'un tirage à l'autre, ils bougent d'environ 0,7 écart type, alors même que le modèle a vu ces créatures 150 fois.
 - **Le centre des tirages est lui-même loin de la cible**, d'environ 0,7 aussi. Même la moyenne de 8 tirages n'explique qu'environ 57 % de la variance des latents.
-- Les codes de 16 nombres s'en sortent un peu mieux ; les ancres (positions et latents) sont les plus mal tenues.
+- Les codes (128 nombres par os) s'en sortent un peu mieux ; les ancres (positions et latents) sont les plus mal tenues.
 
 Le code global et le code par os de 16 nombres, tiré de 64 points, ne portent donc pas de quoi fixer 8 × 32 latents par os. Le flot les comble par des tirages plausibles. Cela rejoint le §20 : c'est surtout l'erreur des latents qui efface les détails.
 
@@ -936,5 +936,45 @@ Le code global et le code par os de 16 nombres, tiré de 64 points, ne portent d
    - **Si cette tête approche la cible**, on prédit les latents de façon déterministe à partir des points, et on laisse au flot les codes et les positions, ou rien du tout.
    - **Sinon**, l'optimisation des cibles porte l'essentiel du détail, et il faudra un conditionnement bien plus riche (points autour de chaque ancre).
 2. Décoder la moyenne de plusieurs tirages n'est pas proposé : elle réduit l'erreur (0,77 au lieu de 1,02), mais vers une tête moyenne, donc floue.
+
+Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
+
+## 22. Plafond de l'encodeur des champs sur la tête (2026-12-12, sur CPU, sans Kaggle)
+
+*Correctif aux §20 et §21 : le code de chaque os compte 128 nombres, pas 16. Les 16 nombres sont ceux du code par os que le générateur lit dans les points (§10). Les deux sections sont corrigées ; leurs conclusions ne changent pas.*
+
+**La question** (§21, point 1) : sans l'optimisation qui fabrique les cibles, l'encodeur des champs de l'essai 15 suffit-il à rendre une tête nette à partir des points de la créature ?
+
+**Le test.** Nouveau script `scripts/head_encoder_ceiling.py`, avec un test. Les cibles sont les codes de l'encodeur, raffinés ensuite par 50 pas d'Adam sur l'occupation de la créature (`refine_codes`). Le script refait le passage dans l'encodeur avec la même graine que les cibles, de sorte que les ancres tombent aux mêmes endroits : elles ne bougent que de 0,004 au plus, l'arrondi en float16 des cibles. On ne raffine pas. On décode ensuite, à la résolution 128, sur les 20 mêmes créatures d'entraînement qu'aux §20-§21, quatre sources :
+- `cible` ;
+- `encodeur` : les codes de l'encodeur sur tous les os ;
+- `tête_encodeur` : la cible, avec les os de la tête (ceux que remplace le générateur) pris dans l'encodeur ;
+- `lat_encodeur` : la cible, avec seulement les latents des ancres de la tête pris dans l'encodeur.
+
+Environ 25 min de CPU.
+
+**Têtes :**
+
+| Source | Chamfer | Hors > 0,02 | Perdu > 0,03 | Tête reconnue |
+|---|---|---|---|---|
+| `cible` | 0,0332 | 19 % | 13 % | 95 % |
+| `encodeur` | 0,0358 | 25 % | 14 % | 95 % |
+| `tête_encodeur` | 0,0353 | 23 % | 13 % | 95 % |
+| `lat_encodeur` | 0,0347 | 22 % | 12 % | 95 % |
+| *Rappel §20 : `généré`* | *0,0675* | *56 %* | *40 %* | *75 %* |
+
+La cible donne exactement les chiffres du §20 : les deux mesures se comparent donc directement.
+
+L'écart entre les latents de l'encodeur et ceux des cibles, sur la tête, vaut 0,11 en moyenne. Rapporté à l'écart type des latents dans le flot (0,81), cela fait environ 0,14, contre 1,01 pour le générateur.
+
+**Lecture : l'encodeur seul atteint presque la cible.**
+- L'optimisation des cibles n'apporte qu'un Chamfer de 0,0358 → 0,0332, et aucune reconnaissance en plus. **L'essentiel du détail de la tête est déjà dans la sortie directe de l'encodeur.**
+- Le générateur, lui, en perd la moitié (0,0675, 75 %), alors qu'il dispose des mêmes points.
+- Les §20 à §22 se recoupent : le flot tire des latents plausibles au lieu de ceux que les points de la créature donnent directement.
+
+**Ce que ça suggère (avis du rédacteur, non testé) :**
+- **Dans le montage actuel**, le générateur de tête dispose des points de la tête de la créature. Il n'a alors pas besoin de générer les ancres : l'encodeur des champs les donne, presque au niveau de la cible. La tête nette se trouve dans ce cas sans aucun entraînement. Le décodage avec ces codes (`tête_encodeur`) est à faire valider sur les 52 créatures de validation, à la résolution 256, sur Kaggle.
+- **Pour une vraie génération, sans les points de la tête**, la leçon est d'un autre ordre. Il faut générer les points de la tête, ou un nuage dense, puis l'encoder, plutôt que générer directement les latents des ancres, que le flot ne tient pas (§21).
+- Avant de choisir, il faut trancher ce qu'on attend du générateur de tête : partir des points de la créature, ou s'en passer.
 
 Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
