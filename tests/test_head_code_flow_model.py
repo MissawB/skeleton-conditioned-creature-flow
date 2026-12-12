@@ -299,3 +299,12 @@ def test_head_code_noise_touches_only_the_head_joints_and_matches_the_error_size
     swapped = swapped_codes(target, index, generated, "positions")
     assert torch.equal(swapped[1][0], generated[1][0])
     assert torch.equal(swapped[0][0], torch.from_numpy(target["codes"][index]))
+
+
+def test_head_seed_spread_separates_pinned_from_free_samples():
+    from scripts.head_seed_spread import spread
+    rng = np.random.default_rng(0)
+    pinned = spread([np.full((50, 4), 0.5)] * 4)                         # the same answer every time, off the target
+    assert pinned["between"] == 0 and abs(pinned["to_target"] - 0.5) < 1e-9 and abs(pinned["mean_to_target"] - 0.5) < 1e-9
+    free = spread([rng.standard_normal((2000, 4)) for _ in range(4)])    # independent draws around the target
+    assert abs(free["between"] - np.sqrt(2)) < 0.05 and free["mean_to_target"] < 0.6

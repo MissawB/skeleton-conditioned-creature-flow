@@ -902,3 +902,39 @@ Prédire la moyenne du jeu de données donnerait une erreur de 1 par constructio
    - ou les prédire de façon déterministe à partir des points de l'os, comme le fait l'encodeur des champs, en laissant au flot les codes et les positions.
 
 Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
+
+## 21. Écart entre tirages (2026-12-12, sur CPU, sans Kaggle)
+
+**La question** (§20, point 1) : le conditionnement fixe-t-il les codes de la tête, ou chaque tirage en prend-il d'autres au hasard ?
+
+**Le test.** Nouveau script `scripts/head_seed_spread.py`, avec un test. Même modèle et mêmes 20 créatures d'entraînement qu'au §20. On tire 8 fois la tête de chaque créature, une graine par tirage. Tout se mesure dans l'espace normalisé du flot, sans décodage : environ 6 min de CPU.
+
+| Partie | Erreur d'un tirage | Écart entre deux tirages | Erreur de la moyenne des 8 tirages | Dispersion des cibles |
+|---|---|---|---|---|
+| Codes | 0,76 | 0,75 | 0,57 | 1,12 |
+| Positions des ancres | 1,11 | 1,12 | 0,82 | 1,18 |
+| Latents des ancres | 1,02 | 1,01 | 0,77 | 1,18 |
+
+La dispersion des cibles est leur distance à la moyenne des données ; c'est l'erreur qu'on aurait en prédisant cette moyenne.
+
+**Comment lire.** On décompose chaque tirage en un centre propre à la créature, plus un écart propre au tirage. Si le centre est à une distance b de la cible et que les tirages s'en écartent de σ :
+- l'erreur d'un tirage vaut √(b² + σ²) ;
+- l'écart entre deux tirages vaut σ√2 ;
+- l'erreur de la moyenne de 8 tirages vaut √(b² + σ²/8).
+
+Les trois colonnes mesurées collent à ce modèle. Pour les latents, on trouve **σ ≈ 0,71 et b ≈ 0,73**, et l'erreur de la moyenne prédite vaut 0,77, comme mesurée. Les codes donnent σ ≈ 0,53 et b ≈ 0,54, les positions σ ≈ 0,79 et b ≈ 0,77.
+
+**Lecture : les deux explications du §20 jouent, à parts égales.**
+- **Le conditionnement ne fixe pas les latents.** D'un tirage à l'autre, ils bougent d'environ 0,7 écart type, alors même que le modèle a vu ces créatures 150 fois.
+- **Le centre des tirages est lui-même loin de la cible**, d'environ 0,7 aussi. Même la moyenne de 8 tirages n'explique qu'environ 57 % de la variance des latents.
+- Les codes de 16 nombres s'en sortent un peu mieux ; les ancres (positions et latents) sont les plus mal tenues.
+
+Le code global et le code par os de 16 nombres, tiré de 64 points, ne portent donc pas de quoi fixer 8 × 32 latents par os. Le flot les comble par des tirages plausibles. Cela rejoint le §20 : c'est surtout l'erreur des latents qui efface les détails.
+
+**Ce que ça suggère (avis du rédacteur, non testé) :**
+1. **Mesurer le plafond d'une prédiction déterministe, sur CPU, sans entraînement.** Dans ce montage, le générateur de tête dispose des points de la tête de la créature. On fait passer ces points dans l'encodeur des champs de l'essai 15, sans l'optimisation qui produit les cibles, puis on décode les latents de tête obtenus, avec les mêmes sources et la même mesure qu'au §20.
+   - **Si cette tête approche la cible**, on prédit les latents de façon déterministe à partir des points, et on laisse au flot les codes et les positions, ou rien du tout.
+   - **Sinon**, l'optimisation des cibles porte l'essentiel du détail, et il faudra un conditionnement bien plus riche (points autour de chaque ancre).
+2. Décoder la moyenne de plusieurs tirages n'est pas proposé : elle réduit l'erreur (0,77 au lieu de 1,02), mais vers une tête moyenne, donc floue.
+
+Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
