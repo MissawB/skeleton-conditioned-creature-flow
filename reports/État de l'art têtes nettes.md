@@ -817,3 +817,34 @@ Rien n'est relancé sur Kaggle sans l'accord de l'utilisateur.
 |---|---|
 | Proche de `cible` (≥ 85 %, Chamfer vers 0,035) | Le générateur sait dessiner ; il faut plus d'information (code par os plus riche) |
 | Vers 70 %, Chamfer vers 0,06 | La limite est dans l'échantillonnage ou la normalisation ; plus de conditionnement n'y fera rien |
+
+## 19. Résultats du diagnostic sur les créatures d'entraînement (2026-12-12, Kaggle, noyau v19)
+
+Le modèle du §11 à l'époque 150 est mesuré sur 60 créatures d'entraînement tirées au hasard (graine 0). Une seule est écartée par la mesure ; il en reste 59. Les trois étapes se terminent sans erreur, en 59 min de GPU environ.
+
+**Têtes :**
+
+| Nuage | Chamfer | Hors > 0,02 | Perdu > 0,03 | Épaisseur | Tête reconnue |
+|---|---|---|---|---|---|
+| `généré` | 0,0547 | 57 % | 36 % | 0,0027 | 63 % |
+| `cible` | 0,0353 | 20 % | 11 % | 0,0025 | 93 % |
+| `sans_z` (codes par os nuls) | 0,0633 | 66 % | 41 % | 0,0027 | 54 % |
+
+Les vraies têtes ont une épaisseur de 0,0045.
+
+**Pour rappel, les créatures de validation (§11, même modèle) :** généré 0,0618 / 39 % / 71 %, cible 0,0319 / 8 % / 90 %. La reconnaissance se calcule parmi les têtes du même jeu (59 ici, 52 là-bas) : les deux chiffres ne se comparent qu'à peu près. En revanche, **l'écart à la cible est le même : environ 30 points de reconnaissance et un Chamfer 1,5 fois plus grand.**
+
+**Créature par créature :**
+- le Chamfer du généré vaut en médiane 1,48 fois celui de la cible (quartiles 1,32 et 1,82) ;
+- seulement 9 créatures sur 59 restent à moins de 1,2 fois la cible ;
+- le généré bat `sans_z` sur 42 créatures sur 59 : le code par os sert, mais ne suffit pas.
+
+**Sur la planche :** les silhouettes générées sont justes (crâne, cou, oreilles, trompe), mais les détails fins disparaissent. Les oreilles pointues de l'animal 506568ac deviennent des bosses rondes, et le creux de l'œil de l'animal 60f23ac9 se remplit. Les cibles, décodées par les mêmes champs, gardent ces détails.
+
+**Face à la lecture prévue au §18 :** c'est le deuxième cas. Le générateur a vu ces créatures 150 fois et sa perte d'entraînement y est basse, mais ses têtes restent dans la bande des 60 à 71 %. **Ce n'est pas l'information qui manque à la génération.**
+
+**Ce que ça suggère (avis du rédacteur, non testé) :** l'écart naît entre la perte du flot, qui est petite, et la tête décodée, qui est floue. Deux causes possibles, chacune testable sans entraînement :
+1. **Le décodeur amplifie de petites erreurs de code.** Les champs sont peut-être très sensibles à certaines directions du code, que la perte du flot (une erreur moyenne sur des codes normalisés) ne pèse pas. Test : ajouter aux codes cibles un bruit de l'ampleur de l'erreur du flot, décoder, mesurer. Si les têtes bruitées tombent vers 65 %, la cause est là, et la suite est une perte qui pèse les codes comme le décodeur (par exemple une perte sur l'occupation décodée), ou une normalisation par os.
+2. **L'échantillonnage moyenne les détails.** Le flot pourrait produire un code « moyen » entre plusieurs têtes plausibles. Test : refaire la génération avec plus de pas, ou mesurer l'erreur entre code généré et code cible directement.
+
+Le premier test peut tourner sur CPU, sur une dizaine de créatures et à résolution réduite, comme le contrôle du §18. Il ne demande aucun envoi sur Kaggle.
