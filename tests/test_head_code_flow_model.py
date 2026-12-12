@@ -277,3 +277,25 @@ def test_head_reference_draws_train_creatures_with_a_head(tmp_path, monkeypatch)
     ref = np.load(out)
     assert ref["real"].shape == (1, 8192, 3) and "gen" not in ref.files
     assert ref["uuids"].shape == ref["indices"].shape == ref["groups"].shape == (1,)
+
+
+def test_head_code_noise_touches_only_the_head_joints_and_matches_the_error_size():
+    import types
+    from scripts.head_code_noise import noisy_codes, normalised_error, swapped_codes
+    rng = np.random.default_rng(0)
+    target = {"codes": rng.standard_normal((5, 4)).astype(np.float32), "positions": rng.standard_normal((5, 2, 3)).astype(np.float32),
+              "latents": rng.standard_normal((5, 2, 6)).astype(np.float32)}
+    flow = types.SimpleNamespace(code_std=torch.full((4,), 2.0), position_std=torch.full((2, 3), 0.5), latent_std=torch.ones(2, 6))
+    index, head = np.array([4, 1, 2]), np.array([False, True, True])
+    codes, (positions, latents) = noisy_codes(flow, target, index, head, [np.ones(4), np.ones((2, 3)), np.ones((2, 6))], 1.0, rng)
+    assert codes.shape == (1, 3, 4) and positions.shape == (1, 3, 2, 3) and latents.shape == (1, 3, 2, 6)
+    assert torch.equal(codes[0, 0], torch.from_numpy(target["codes"][4]))           # the neck keeps its target
+    assert not torch.equal(codes[0, 1], torch.from_numpy(target["codes"][1]))
+    zero = noisy_codes(flow, target, index, head, [np.ones(4), np.ones((2, 3)), np.ones((2, 6))], 0.0, rng)
+    assert torch.equal(zero[0][0], torch.from_numpy(target["codes"][index]))
+    generated = tuple(t + 1 for t in (codes,)) + ((positions + 1, latents + 1),)
+    errors = normalised_error(flow, generated, target, index, head)
+    assert errors[0].shape == (2, 4) and errors[1].shape == (2, 2, 3)
+    swapped = swapped_codes(target, index, generated, "positions")
+    assert torch.equal(swapped[1][0], generated[1][0])
+    assert torch.equal(swapped[0][0], torch.from_numpy(target["codes"][index]))

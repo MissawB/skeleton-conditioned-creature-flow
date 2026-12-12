@@ -848,3 +848,57 @@ Les vraies têtes ont une épaisseur de 0,0045.
 2. **L'échantillonnage moyenne les détails.** Le flot pourrait produire un code « moyen » entre plusieurs têtes plausibles. Test : refaire la génération avec plus de pas, ou mesurer l'erreur entre code généré et code cible directement.
 
 Le premier test peut tourner sur CPU, sur une dizaine de créatures et à résolution réduite, comme le contrôle du §18. Il ne demande aucun envoi sur Kaggle.
+
+## 20. Sensibilité du décodeur aux erreurs de code (2026-12-12, sur CPU, sans Kaggle)
+
+**La question** (§19, point 1) : les champs décodent-ils mal de petites erreurs de code, ou l'erreur du générateur est-elle grosse ?
+
+**Le test.** Nouveau script `scripts/head_code_noise.py`. On prend les 20 premières créatures d'entraînement de la référence du §19 et le modèle du §11 à l'époque 150. Pour chaque créature, on remplace les codes des os de la tête de plusieurs façons, on décode à la résolution 128, puis on mesure avec `head_code_flow.py`, qui reçoit une option `--sources`. Les variantes :
+- `cible` et `généré`, comme au §19 ;
+- `bruit_0.5` et `bruit_1` : la cible plus un bruit gaussien de 0,5 ou 1 fois l'écart quadratique de l'erreur du générateur, dimension par dimension, mesuré sur ces mêmes têtes ;
+- `gen_codes`, `gen_positions`, `gen_latents` : la cible avec une seule des trois parties prise dans la tête générée. Chaque os porte un code de 16 nombres, et 8 ancres, chacune avec une position et un latent de 32 nombres ;
+- `pas_200` : la tête générée avec 200 pas d'Euler au lieu de 50.
+
+Environ 50 min de CPU. La suite complète passe (506 tests, 2 ignorés, avec un nouveau test des fonctions du script).
+
+**Taille de l'erreur du générateur**, dans l'espace normalisé du flot, où chaque dimension des données a un écart type de 1 :
+
+| Partie | Écart quadratique de l'erreur |
+|---|---|
+| Codes (16 par os) | 0,74 |
+| Positions des ancres | 1,09 |
+| Latents des ancres (8 × 32 par os) | 1,01 |
+
+Prédire la moyenne du jeu de données donnerait une erreur de 1 par construction. **Sur les ancres, le générateur ne fait pas mieux que la moyenne, même sur des créatures apprises.**
+
+**Têtes** (20 créatures ; la reconnaissance se lit donc par pas de 5 points) :
+
+| Source | Chamfer | Perdu > 0,03 | Tête reconnue |
+|---|---|---|---|
+| `cible` | 0,0332 | 13 % | 95 % |
+| `généré` | 0,0675 | 40 % | 75 % |
+| `bruit_0.5` | 0,0408 | 16 % | 95 % |
+| `bruit_1` | 0,0488 | 31 % | 90 % |
+| `gen_codes` | 0,0398 | 18 % | 95 % |
+| `gen_positions` | 0,0388 | 14 % | 95 % |
+| `gen_latents` | 0,0517 | 35 % | 75 % |
+| `pas_200` | 0,0686 | 40 % | 75 % |
+
+**Lecture :**
+1. **Le décodeur n'est pas le coupable.** Un bruit au hasard de la même taille que l'erreur du générateur ne coûte que 5 points de reconnaissance (90 %), avec un Chamfer de 0,049 au lieu de 0,068. L'erreur réelle fait bien plus de dégâts qu'un bruit de même taille : elle va dans une direction cohérente, celle d'une tête « moyenne » aux détails effacés.
+2. **Les latents des ancres portent presque toute la perte.** Remplacer seulement les codes ou seulement les positions garde 95 % de reconnaissance. Remplacer seulement les latents fait tomber à 75 %, autant que la tête générée entière.
+3. **Plus de pas n'aide pas.** 200 pas donnent le même résultat que 50. L'erreur ne vient pas de l'intégration.
+
+**Ce que ça change au §19.** Le §19 concluait que l'information ne manquait pas, parce que le modèle avait appris ces créatures. Or le générateur ne reproduit pas leurs latents : il tire des latents plausibles, mais pas ceux de la créature. Deux explications restent possibles, et ce test ne les sépare pas :
+- la loi des latents, sachant le conditionnement, reste large, et chaque tirage en prend un au hasard ;
+- le flot apprend une moyenne des latents qui efface les détails.
+
+**Ce que ça suggère (avis du rédacteur, non testé) :**
+1. **Mesurer l'écart entre tirages, sur CPU, en quelques minutes, sans décoder.** On tire plusieurs graines par créature :
+   - si les tirages diffèrent entre eux d'environ 1,4 (deux tirages indépendants de la loi des données), le conditionnement ne fixe pas les latents ;
+   - s'ils se ressemblent mais restent loin de la cible, le flot converge vers une moyenne.
+2. Selon l'issue, viser les latents seulement :
+   - donner aux latents des points du voisinage de chaque ancre, au lieu de 64 points par os ;
+   - ou les prédire de façon déterministe à partir des points de l'os, comme le fait l'encodeur des champs, en laissant au flot les codes et les positions.
+
+Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
