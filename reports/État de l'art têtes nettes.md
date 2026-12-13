@@ -1135,3 +1135,41 @@ Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
 - **Critère proposé :** la passe visage garde au plus 0,5 morceau de cou de plus que la fusion directe, avec une Chamfer au parent dominant au moins deux fois plus faible aux poids 80/20 et 20/80.
 
 Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
+
+## 28. Résultats de la passe visage (2026-12-13, Kaggle, noyau v21)
+
+**Le passage :** 70 enfants par méthode, traités en 56 min de GPU (3 389 s). Le code de sortie est 0 et aucun enfant ne manque. Les sorties sont dans `build/kaggle_e10/out/out/face/`. Les chiffres de la fusion directe sont identiques à ceux du noyau v20 en `--refine 0` (§26) : le témoin est donc fiable.
+
+**Résumé, 14 couples × 5 poids, résolution 256 :**
+
+| Mesure | Fusion directe | Passe visage, bande 0 | Passe visage, bande 0,03 |
+|---|---|---|---|
+| Part du parent dominant à 100/0 | 0,925 | 0,983 | 0,983 |
+| Morceaux de la tête | 5,10 | 5,67 | 5,47 |
+| Morceaux de la tête avec son cou | 4,60 | 5,41 | 5,53 |
+| Têtes d'un seul morceau | 6/70 | 6/70 | 6/70 |
+
+**Par poids** (Chamfer au parent dominant : médiane ; morceaux : moyennes) :
+
+| Poids | Chamfer, directe | Chamfer, passe (bande 0) | Morceaux, directe | Morceaux, passe | Cou, directe | Cou, passe (bande 0 / 0,03) |
+|---|---|---|---|---|---|---|
+| 100/0 | 0,0141 | 0,0001 | 4,71 | 3,64 | 3,71 | 5,14 / 4,79 |
+| 80/20 | 0,0483 | 0,0069 | 4,21 | 5,07 | 4,64 | 4,79 / 4,36 |
+| 50/50 | 0,0914 | 0,0088 | 4,14 | 5,57 | 5,29 | 4,86 / 4,79 |
+| 20/80 | 0,0824 | 0,0013 | 5,50 | 6,71 | 4,07 | 5,29 / 6,00 |
+| 0/100 | 0,0137 | 0,0002 | 6,93 | 7,36 | 5,29 | 7,00 / 7,71 |
+
+**Verdict au regard du critère du §27 : il n'est tenu qu'à moitié.**
+- **Netteté : tenue.** À 80/20 et 20/80, la distance de Chamfer au parent dominant est 7 fois plus faible (0,0069 contre 0,0483) et 60 fois plus faible (0,0013 contre 0,0824). La tête de la chimère est bien celle d'un parent, sans traits fantômes, y compris à 50/50.
+- **Raccord : pas tenu.** La passe visage compte 0,8 morceau de cou de plus que la fusion directe avec la bande 0, et 0,9 de plus avec la bande 0,03, au lieu de 0,5 au plus. Le cou se dégrade sur 37 enfants sur 70 avec la bande 0 (s'améliore sur 23) ; avec la bande 0,03, il se dégrade sur 40 (s'améliore sur 22).
+
+**Ce qui désigne la coupe elle-même :** à 100/0 et 0/100, la tête collée est celle du parent seul, sur son propre squelette. La Chamfer le confirme (0,0001 et 0,0002). Le cou s'y dégrade pourtant le plus : 5,14 contre 3,71, et 7,00 contre 5,29. La forme des deux parents n'y est pour rien. Les deux coupes suivent deux règles différentes :
+- on retire de l'enfant ce qui est le plus proche des os de tête **de l'enfant** ;
+- on prend dans le parent ce qui est le plus proche des os de tête **du parent** (`parent_head_joints`, qui englobe aussi leurs sous-arbres).
+
+Les deux zones ne sont pas complémentaires : il reste au cou des trous ou des recouvrements, que la bande de 0,03 ne comble pas.
+
+**Correction proposée :** déplacer d'abord **tout** le nuage du parent sur le segment de tête de l'enfant, puis y prendre les points que la zone de tête **de l'enfant** désigne. Les deux coupes suivent alors la même règle.
+- **À 100/0**, la coupe devient exactement complémentaire, et le raccord doit rejoindre celui de la fusion directe.
+- **Aux poids mélangés**, il ne reste que l'écart de forme entre le cou du corps et celui du parent.
+- **Coût :** quelques lignes dans `paste_head`, testables sur CPU. On contrôle d'abord sur CPU, sur quelques couples à 100/0, que le cou rejoint la fusion directe, avant tout nouveau passage sur Kaggle.
