@@ -93,3 +93,67 @@ def test_paste_head_swaps_the_child_head_for_the_moved_parent_head():
     assert np.allclose(out[:len(body)], body) and np.allclose(out[len(body):], pasted)
     wider = paste_head(child, d.joints, d.parents, head, parent, d.joints, d.parents, head, ends, ends, neck_band=0.1)
     assert len(wider) > len(out)
+
+
+def test_paste_head_child_cut_gives_back_a_parent_pasted_on_itself_whatever_its_own_head_zone():
+    import numpy as np
+    from data.axl.chimera_n import head_joints, union_skeleton
+    from pipeline.face_pass import paste_head
+    from tests.test_chimera import dog
+    d = dog()
+    head = head_joints(union_skeleton([d]))
+    wide = head.copy()
+    wide[int(d.parents[int(np.flatnonzero(head)[0])])] = True     # the parent's zone also takes the neck joint
+    cloud = np.random.default_rng(0).uniform(-1, 1, size=(3000, 3))
+    ends = (d.joints[1], d.joints[3])
+    same = paste_head(cloud, d.joints, d.parents, head, cloud, d.joints, d.parents, wide, ends, ends)
+    assert np.array_equal(np.sort(same, axis=0), np.sort(cloud, axis=0))      # the two cuts are complementary
+    old = paste_head(cloud, d.joints, d.parents, head, cloud, d.joints, d.parents, wide, ends, ends, cut="parent")
+    assert len(old) > len(cloud)                                             # the parent's own zone overlaps the body
+
+
+def _two_dogs():
+    import numpy as np
+    from data.axl.chimera_n import fuse_n, head_joints, union_skeleton
+    from tests.test_chimera import dog
+    a = dog()
+    b = dog()
+    b.joints = a.joints * np.array([1.0, 1.2, 1.0])
+    u = union_skeleton([a, b])
+    return u, head_joints(u), [a, b], fuse_n
+    
+
+def test_face_logit_reads_the_dominant_parent_alone_on_head_bones_and_the_blend_elsewhere():
+    import numpy as np
+    import torch
+    from pipeline.face_pass import face_logit
+    from pipeline.field_blend import _nearest_bone, blended_logit
+    u, head, skels, fuse_n = _two_dogs()
+    fns = [lambda p: torch.full((len(p),), 1.0), lambda p: torch.full((len(p),), 3.0)]
+    child = fuse_n(skels, (0.3, 0.7), seed=0, union=u)
+    blend = lambda q: blended_logit(fns, q, child, u)
+    q = torch.from_numpy(np.random.default_rng(0).uniform(-1, 1, size=(500, 3))).float()
+    on = torch.as_tensor(head)[_nearest_bone(q, torch.as_tensor(child.joints).float(), torch.as_tensor(child.parents))[0]]
+    out = face_logit(fns, child, u, head, 0, blend)(q)
+    assert on.any() and (~on).any()
+    assert torch.allclose(out[on], torch.ones(int(on.sum())))
+    assert torch.allclose(out[~on], blend(q)[~on])
+    pure = fuse_n(skels, (1.0, 0.0), seed=0, union=u)
+    pure_blend = lambda q: blended_logit(fns, q, pure, u)
+    assert torch.allclose(face_logit(fns, pure, u, head, 0, pure_blend)(q), pure_blend(q))
+
+
+def test_own_head_skeleton_moves_the_dominant_head_onto_the_child_and_leaves_the_body():
+    import numpy as np
+    from pipeline.face_pass import own_head_skeleton
+    from pipeline.head_measure import head_segment
+    u, head, skels, fuse_n = _two_dogs()
+    segment = head_segment(u, head)
+    child = fuse_n(skels, (0.3, 0.7), seed=0, union=u)
+    own = own_head_skeleton(child, u, head, 0, segment)
+    assert np.allclose(own.joints[~head], child.joints[~head])
+    k = np.flatnonzero(head)
+    a = segment[0]
+    assert np.allclose(np.linalg.norm(own.joints[k] - own.joints[a], axis=1), np.linalg.norm(u.pos[0][k] - u.pos[0][a], axis=1))
+    pure = fuse_n(skels, (1.0, 0.0), seed=0, union=u)
+    assert np.allclose(own_head_skeleton(pure, u, head, 0, segment).joints, pure.joints)

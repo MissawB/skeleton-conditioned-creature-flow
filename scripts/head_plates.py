@@ -275,6 +275,11 @@ def main():
                         "the matched anchors of the parents' heads (pipeline.head_blend)")
     parser.add_argument("--face-pass", default=None, help="neck bands (data units), comma separated: also measures the "
                         "children whose head is the dominant parent's, pasted on the direct blend (pipeline.face_pass.paste_head)")
+    parser.add_argument("--face-field", default=None, help="field, own or both, comma separated: also measures the children "
+                        "whose head bones read the dominant parent's field alone, the rest the direct blend "
+                        "(pipeline.face_pass.face_logit), on the child's head bones (field) or the dominant parent's (own)")
+    parser.add_argument("--face-cut", default="child", help="cuts of --face-pass, comma separated: child (the parent's "
+                        "points in the child's head zone, after the move) or parent (its own head zone, before the move)")
     parser.add_argument("--anchor-variants", default="base", help="comma separated names of VARIANTS measured with --anchors")
     parser.add_argument("--out", required=True, help="prefix of the .png and .json outputs")
     args = parser.parse_args()
@@ -308,7 +313,7 @@ def main():
     head_starts = [float(x) for x in args.regenerate_head.split(",")] if args.regenerate_head else []
     bands = [float(x) for x in args.neck_band.split(",")]
     head_settings = [(t0, b) for t0 in head_starts for b in bands]
-    face_bands = [float(x) for x in args.face_pass.split(",")] if args.face_pass else []
+    face_bands = [(cut, float(x)) for cut in args.face_cut.split(",") for x in args.face_pass.split(",")] if args.face_pass else []
     if starts or head_settings:
         from data.axl.dataset import AXLDataset
         from scripts.evaluate_axl import load_flow
@@ -360,6 +365,7 @@ def main():
         variants = args.anchor_variants.split(",") if args.anchors else []
         anchor_rows = {v: [("", None) for _ in uuids] for v in variants}
         face_rows = {fb: [("", None) for _ in uuids] for fb in face_bands}
+        field_rows = {name: [("", None) for _ in uuids] for name in ("face field", "face field own")}
         own_heads = [parent_head_joints(union, i, head, s.parents) for i, s in enumerate(skeletons)]
         if args.anchors:
             anchor_sets = [anchor_set(f, s, union, i, head) for i, (f, s) in enumerate(zip(parent_fields, skeletons))]
@@ -382,7 +388,7 @@ def main():
                 found["neck_pieces"] = neck_pieces(cloud, child, head)
             measures.append(dict(base, weights=list(w), method="direct", **(found or {"missing": True})))
             print(uuids[0][:8], label, found, flush=True)
-            for fb in face_bands:
+            for cut, fb in face_bands:
                 from pipeline.face_pass import paste_head
                 i = dominant_parent(child, head)
                 pasted = None
@@ -390,15 +396,15 @@ def main():
                     s = skeletons[i]
                     pasted = paste_head(cloud, child.joints, child.parents, head, parent_fields[i][1], s.joints, s.parents,
                                         own_heads[i], (union.pos[i][segment[0]], union.pos[i][segment[1]]),
-                                        (child.joints[segment[0]], child.joints[segment[1]]), neck_band=fb)
+                                        (child.joints[segment[0]], child.joints[segment[1]]), neck_band=fb, cut=cut)
                 found, pts = head_row(pasted, child, union, head, segment, parent_heads, None)
                 if found:
                     found["neck_pieces"] = neck_pieces(pasted, child, head)
-                face_rows[fb].append((f"{label} face {fb:g}", pts))
+                face_rows[(cut, fb)].append((f"{label} face {cut} {fb:g}", pts))
                 if pts is not None:
-                    saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_face{fb:g}"] = pts
-                measures.append(dict(base, weights=list(w), method=f"face pass {fb:g}", dominant=i, **(found or {"missing": True})))
-                print(uuids[0][:8], label, f"face pass {fb:g}", found, flush=True)
+                    saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_face_{cut}{fb:g}"] = pts
+                measures.append(dict(base, weights=list(w), method=f"face pass {cut} {fb:g}", dominant=i, **(found or {"missing": True})))
+                print(uuids[0][:8], label, f"face pass {cut} {fb:g}", found, flush=True)
             for v in variants:
                 head_fn = anchor_logit(model, anchor_sets, child, union, head, segment, fn, parent_fields, head_masks, VARIANTS[v])
                 with torch.no_grad():
@@ -411,6 +417,27 @@ def main():
                     saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_anchors_{v}"] = pts
                 measures.append(dict(base, weights=list(w), method=f"anchors {v}", **(found or {"missing": True})))
                 print(uuids[0][:8], label, "anchors", v, found, flush=True)
+            if args.face_field:
+                from pipeline.face_pass import face_logit, own_head_skeleton
+                i = dominant_parent(child, head)
+                kids = {"field": ("face field", lambda: child),
+                        "own": ("face field own", lambda: own_head_skeleton(child, union, head, i, segment))}
+                for name, make in (kids[v] for v in args.face_field.split(",")):
+                    kid = make()
+                    kid_blend = lambda q, kid=kid: blended_logit([f[0] for f in parent_fields], q.to(_device), kid, union)
+                    head_fn = face_logit([f[0] for f in parent_fields], kid, union, head, i, kid_blend)
+                    with torch.no_grad():
+                        faced = field_surface(head_fn, torch.from_numpy(kid.joints.astype(np.float32)),
+                                              torch.from_numpy(kid.parents.astype(np.int64)), args.resolution,
+                                              num_points=args.points, rng=np.random.default_rng(0), chunk=chunk)
+                    found, pts = head_row(faced, kid, union, head, segment, parent_heads, None)
+                    if found:
+                        found["neck_pieces"] = neck_pieces(faced, kid, head)
+                    field_rows[name].append((f"{label} {name}", pts))
+                    if pts is not None:
+                        saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_{name.replace(' ', '_')}"] = pts
+                    measures.append(dict(base, weights=list(w), method=name, dominant=i, **(found or {"missing": True})))
+                    print(uuids[0][:8], label, name, found, flush=True)
             for t0 in starts:
                 regen = None
                 if cloud is not None:
@@ -442,6 +469,8 @@ def main():
         plate.append(row)
         plate.extend(anchor_rows[v] for v in variants)
         plate.extend(face_rows[fb] for fb in face_bands)
+        if args.face_field:
+            plate.extend(r for r in field_rows.values() if len(r) > len(uuids))
         plate.extend(regen_rows[t0] for t0 in starts)
         plate.extend(head_rows[hs] for hs in head_settings)
         _draw_heads(plate, f"{args.out}.png")

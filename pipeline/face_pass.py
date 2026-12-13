@@ -65,16 +65,67 @@ def head_skeleton_sensitivity(head_fm, a: dict, b: dict, z_b: torch.Tensor, num_
     return (compute_chamfer_distance(gens[0], gens[1]) / compute_chamfer_distance(reals[0], reals[1]).clamp_min(1e-12)).item()
 
 def paste_head(child_cloud, child_joints, child_parents, head, parent_cloud, parent_joints, parent_parents, parent_head,
-               parent_ends: tuple, child_ends: tuple, neck_band: float = 0.0):
+               parent_ends: tuple, child_ends: tuple, neck_band: float = 0.0, cut: str = "child"):
     """
     (N,3) child cloud whose head is a parent's, numpy throughout: the child's points nearest to its head bones
-    (pipeline.head_measure.head_mask) are dropped, and the parent's head points, with those of its neck closer than
-    neck_band to them so that the head reaches into the child's neck, are moved rigidly (no scaling) so that the
-    parent's segment parent_ends = (attach, tip) positions lands on the child's child_ends.
+    (pipeline.head_measure.head_mask) are dropped, and the parent's points are moved rigidly (no scaling) so that the
+    parent's segment parent_ends = (attach, tip) positions lands on the child's child_ends. With cut "child", the whole
+    parent cloud is moved and the points the child's own head zone holds are taken, the two cuts following one rule;
+    with cut "parent", the parent's head points on its own skeleton (parent_head) are taken before the move. neck_band
+    also takes the points closer than neck_band to the head, so that it reaches into the child's neck.
     """
     import numpy as np
     from pipeline.head_measure import head_mask, segment_transform
     body = child_cloud[~head_mask(child_cloud, child_joints, child_parents, head)]
-    taken = parent_cloud[head_mask(parent_cloud, parent_joints, parent_parents, parent_head, neck_band=neck_band)]
-    moved = segment_transform(taken, *(np.asarray(p, np.float64) for p in (*parent_ends, *child_ends)))
-    return np.concatenate([body, moved.astype(child_cloud.dtype)])
+    ends = [np.asarray(p, np.float64) for p in (*parent_ends, *child_ends)]
+    if cut == "child":
+        moved = segment_transform(parent_cloud, *ends)
+        taken = moved[head_mask(moved, child_joints, child_parents, head, neck_band=neck_band)]
+    elif cut == "parent":
+        taken = segment_transform(parent_cloud[head_mask(parent_cloud, parent_joints, parent_parents, parent_head,
+                                                         neck_band=neck_band)], *ends)
+    else:
+        raise ValueError(f"unknown cut {cut!r}")
+    return np.concatenate([body, taken.astype(child_cloud.dtype)])
+
+
+def face_logit(logit_fns: list, child, union, head, dominant: int, blend_fn):
+    """
+    Logit function of the child whose head is one parent's, read on the field rather than pasted from a cloud: a
+    query whose nearest bone is a head joint the dominant parent holds reads that parent's field alone, moved into its
+    skeleton as the direct blend does (pipeline.field_blend.warp_to_parent); every other query reads blend_fn. With all
+    the weight on the dominant parent, this is the direct blend itself.
+    """
+    import numpy as np
+    from pipeline.field_blend import _nearest_bone, warp_to_parent
+    def fn(q):
+        device = q.device
+        joints = torch.as_tensor(np.asarray(child.joints), dtype=q.dtype, device=device)
+        parents = torch.as_tensor(np.asarray(child.parents), dtype=torch.long, device=device)
+        held = torch.as_tensor(np.asarray(head, bool) & (np.asarray(union.role[dominant]) != 0), device=device)
+        out = blend_fn(q).clone()
+        bone, _ = _nearest_bone(q, joints, parents)
+        on = held[bone]
+        if on.any():
+            pos = torch.as_tensor(np.asarray(union.pos[dominant]), dtype=q.dtype, device=device)
+            warped, _ = warp_to_parent(q[on], joints, parents, pos)
+            out[on] = logit_fns[dominant](warped).to(out.dtype)
+        return out
+    return fn
+
+
+def own_head_skeleton(child, union, head, dominant: int, segment: tuple):
+    """
+    Copy of the child whose head joints stand where the dominant parent's do, moved rigidly (no scaling) so that its
+    attach joint is the child's and its attach -> tip direction the child's: the head keeps that parent's shape
+    instead of a blend of the parents' head bones.
+    """
+    import dataclasses
+    import numpy as np
+    from pipeline.head_measure import segment_transform
+    attach, tip = segment
+    pos = np.asarray(union.pos[dominant], np.float64)
+    joints = np.array(child.joints, copy=True)
+    mask = np.asarray(head, bool) & (np.asarray(union.role[dominant]) != 0)
+    joints[mask] = segment_transform(pos[mask], pos[attach], pos[tip], joints[attach], joints[tip]).astype(joints.dtype)
+    return dataclasses.replace(child, joints=joints)
