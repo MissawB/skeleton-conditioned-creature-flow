@@ -1099,3 +1099,39 @@ Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
 **Étape suivante proposée :** l'assemblage de la passe visage (§24, étape 3). Il s'agit de prendre la tête encodée du parent dominant, de la poser sur le corps de la chimère avec `pipeline/face_pass.blend_head`, puis de mesurer la reconnaissance de la tête dans l'enfant.
 - **Préparation et contrôle :** sur CPU.
 - **Mesure complète :** elle demandera un nouveau passage sur Kaggle, soumis à l'accord de l'utilisateur.
+
+## 27. Préparation de l'assemblage de la passe visage (2026-12-13, rien n'est encore envoyé)
+
+**La question** (§24, étape 3) : poser la tête encodée d'un parent sur le corps de la chimère donne-t-il un enfant dont la tête est nette et bien raccordée au cou ?
+
+**Ce qui est fait** (commit 33c1e88) :
+- `pipeline/face_pass.paste_head` assemble la tête. On retire de l'enfant les points dont l'os le plus proche est un os de tête, puis on y pose la tête du parent, déplacée sans changement d'échelle de son segment cou → bout de tête vers celui de l'enfant. Une bande de cou (`neck_band`) laisse la tête du parent mordre sur le cou de l'enfant.
+- `scripts/head_plates.py --face-pass 0,0.03` ajoute une méthode « face pass » par largeur de bande. Le corps est celui de la fusion directe. La tête est celle du **parent dominant**, c'est-à-dire celui qui pèse le plus dans la partie de la tête (le premier en cas d'égalité, donc à 50/50).
+- Nouvelle mesure `neck_pieces`, pour toutes les méthodes : le nombre de morceaux de la tête avec son cou (bande de 0,05). Une tête décollée de son cou y compte à part.
+- Trois tests nouveaux. La suite complète passe : 511 tests réussis, 2 ignorés.
+
+**Écart avec le §24 :** je n'utilise pas `blend_head`. Son fondu suit une sphère de rayon fixe (0,25), alors que la zone de tête des mesures suit les os et varie beaucoup d'une créature à l'autre. La coupe suit donc la même zone de tête que les mesures.
+
+**Contrôle sur CPU** (un couple, résolution 64, 4 096 points, 55 s) : le passage tourne de bout en bout.
+
+| Poids | Morceaux, directe | Morceaux, passe visage | Cou, directe | Cou, passe visage (bande 0 / 0,03) |
+|---|---|---|---|---|
+| 100/0 | 3 | 6 | 3 | 7 / 6 |
+| 80/20 | 1 | 8 | 1 | 7 / 6 |
+| 50/50 | 9 | 9 / 8 | 5 | 6 / 5 |
+| 20/80 | 5 | 3 / 6 | 3 | 2 / 2 |
+
+- **Prudence :** à cette résolution, les têtes des parents ont déjà 4,5 morceaux en moyenne, et un seul couple ne permet aucune conclusion. Les écarts à 100/0 et 80/20 montrent pourtant qu'il faudra surveiller le raccord.
+- **La part de tête perçue** suit le parent dominant, comme prévu (0,98 à 0,99 pour lui). La corrélation poids / part devient donc une marche : elle ne sert plus de critère pour cette méthode.
+
+**Noyau Kaggle prévu** (une session, plafond de 120 min) : `head_plates.py` avec les champs de l'essai 15, `--refine 0 --face-pass 0,0.03`, à la résolution 256, sur les 14 couples × 5 poids. Le passage refait aussi la fusion directe, qui sert de témoin pour `neck_pieces`.
+- **Durée estimée :** environ 1 h 05. La fusion directe en `--refine 0` a pris environ la moitié des 2 h 05 du noyau v20, et le collage ne décode rien de plus.
+- **À envoyer :** une nouvelle version du paquet de code `creature-body-code`, de 25,1 Mo (25 071 755 octets). Elle contient le code suivi par git et les champs de l'essai 15, sans aucune donnée.
+
+**Lecture prévue :**
+- **Raccord :** `neck_pieces` et les morceaux de la passe visage, comparés à ceux de la fusion directe et à ceux des têtes des parents (`parent_mean_pieces`).
+- **Netteté :** la distance de Chamfer au parent dominant, comparée à celle de la fusion directe, à chaque poids.
+- **Choix de la bande** (0 ou 0,03) : celle qui donne le moins de morceaux au cou.
+- **Critère proposé :** la passe visage garde au plus 0,5 morceau de cou de plus que la fusion directe, avec une Chamfer au parent dominant au moins deux fois plus faible aux poids 80/20 et 20/80.
+
+Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
