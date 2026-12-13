@@ -6,7 +6,8 @@ targets (so the anchors sit at the same places), not refined, and decoded under 
 - "cible": the stored targets; "encodeur": the encoder's codes on every joint;
 - "tête_encodeur": the targets, with the head joints (as scripts/eval_head_flow.py replaces them) taken from the encoder;
 - "lat_encodeur": the targets, with only the head joints' anchor latents taken from the encoder.
-Clouds go to <out>.npz for scripts/head_code_flow.py (--sources). CPU, reduced resolution.
+Clouds go to <out>.npz for scripts/head_code_flow.py (--sources). CPU, reduced resolution. --sources decodes only some
+of them (a creature without a head then gets no cloud from the head sources unless "cible" is decoded too).
 """
 import argparse
 import json
@@ -44,6 +45,7 @@ def main():
     parser.add_argument("--targets-dir", default=None)
     parser.add_argument("--resolution", type=int, default=128)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--sources", default=",".join(SOURCES), help="sources to decode")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     from data.axl.code_dataset import head_joint_mask
@@ -68,6 +70,14 @@ def main():
     fields = FieldDataset(fd["fields_dir"], fd["cache_dir"], args.split, num_surface=fd["num_surface"], oversample=1.0)
     field_of = {fields.uuid(n): n for n in range(len(fields))}
 
+    wanted = [s for s in args.sources.split(",") if s]
+    assert set(wanted) <= set(SOURCES), f"unknown sources: {set(wanted) - set(SOURCES)}"
+
+    def decode(name: str, codes: tuple):
+        """the cloud of codes, saved as that source's cloud of the current creature n, if that source is wanted."""
+        if name in wanted:
+            clouds[f"{name}_{n}"] = surface_of(ae, codes, rig, args.resolution)
+
     clouds, checks = {}, {}
     for n, u in enumerate(uuids):
         raw = ds.axl.deformed(index_of[u], np.random.default_rng(n), augment=False)
@@ -86,27 +96,28 @@ def main():
         filled = fill_empty_anchors(codes[1][0][0], codes[1][1][0])
         encoded = (codes[0], (filled[0][None], filled[1][None]))
         assert torch.allclose(batch["joints"][0], rig["joints"][0], atol=1e-5), "the fields rig is not the measured one"
-        clouds[f"cible_{n}"] = surface_of(ae, target, rig, args.resolution)
+        decode("cible", target)
         if u not in position:
-            for name in SOURCES[1:]:
-                clouds[f"{name}_{n}"] = clouds[f"cible_{n}"]
+            for name in wanted:
+                if "cible" in wanted:
+                    clouds[f"{name}_{n}"] = clouds[f"cible_{n}"]
             print(f"{n + 1}/{len(uuids)} {u[:8]} no head: targets kept", flush=True)
             continue
         item = ds.item(position[u], np.random.default_rng(0))
         rows = item["index"].numpy()[item["head"].numpy()]
         drift = float((encoded[1][0][0, rows] - target[1][0][0, rows]).abs().max())
         checks[u] = {"anchor_drift": drift, "latent_gap": float((encoded[1][1][0, rows] - target[1][1][0, rows]).pow(2).mean().sqrt())}
-        clouds[f"encodeur_{n}"] = surface_of(ae, encoded, rig, args.resolution)
-        clouds[f"tête_encodeur_{n}"] = surface_of(ae, mixed_codes(target, encoded, rows, ("codes", "positions", "latents")), rig, args.resolution)
-        clouds[f"lat_encodeur_{n}"] = surface_of(ae, mixed_codes(target, encoded, rows, ("latents",)), rig, args.resolution)
+        decode("encodeur", encoded)
+        decode("tête_encodeur", mixed_codes(target, encoded, rows, ("codes", "positions", "latents")))
+        decode("lat_encodeur", mixed_codes(target, encoded, rows, ("latents",)))
         print(f"{n + 1}/{len(uuids)} {u[:8]} anchors moved {drift:.4f}, latent gap {checks[u]['latent_gap']:.3f}", flush=True)
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     np.savez(f"{args.out}.npz", uuids=np.array(uuids), **{k: v for k, v in clouds.items() if v is not None})
     with open(f"{args.out}.json", "w", encoding="utf-8") as f:
-        json.dump({"split": args.split, "creatures": len(uuids), "resolution": args.resolution, "sources": list(SOURCES),
+        json.dump({"split": args.split, "creatures": len(uuids), "resolution": args.resolution, "sources": wanted,
                    "checks": checks}, f, indent=1, ensure_ascii=False)
-    print("sources: " + ",".join(SOURCES), flush=True)
+    print("sources: " + ",".join(wanted), flush=True)
 
 
 if __name__ == "__main__":

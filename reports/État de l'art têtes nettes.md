@@ -978,3 +978,43 @@ L'écart entre les latents de l'encodeur et ceux des cibles, sur la tête, vaut 
 - Avant de choisir, il faut trancher ce qu'on attend du générateur de tête : partir des points de la créature, ou s'en passer.
 
 Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
+
+## 23. La tête encodée sur les créatures de validation (2026-12-13, sur CPU, sans Kaggle)
+
+**La décision** (après le §22) : le générateur de tête part des points de la créature. On valide donc la tête que donne l'encodeur des champs, sans optimisation, dans les conditions de mesure du §11 : les 60 créatures de validation, la référence `kaggle058_val`, la résolution 256.
+
+**Le test.** Le noyau du §11 (v15) avait déjà sauvé à la résolution 256 les nuages `cible`, `généré` et `sans_z` de ces 60 créatures. On n'a donc décodé sur CPU que la source `tête_encodeur`, définie comme au §22, avec la nouvelle option `--sources` de `scripts/head_encoder_ceiling.py` : environ 2 h de CPU, rien d'envoyé sur Kaggle.
+- Une créature sans tête garde le nuage `cible` du §11, comme le fait `eval_head_flow.py`.
+- Les ancres retombent aux places des cibles à 0,0035 près.
+- Les nuages du §11 et le nouveau nuage sont réunis dans un fichier, puis mesurés ensemble par `head_code_flow.py`.
+- La mesure retrouve exactement les chiffres du §11 pour `généré` et `cible`, ce qui confirme que les deux décodages se comparent.
+
+**Têtes** (52 créatures retenues, 8 écartées par la mesure comme au §11) :
+
+| Source | Chamfer | Hors > 0,02 | Perdu > 0,03 | Épaisseur | Tête reconnue |
+|---|---|---|---|---|---|
+| `cible` | 0,0319 | 14 % | 8 % | 0,0022 | 90 % |
+| **`tête_encodeur`** | **0,0328** | **19 %** | **11 %** | **0,0022** | **87 %** |
+| `généré` (§11, époque 150) | 0,0618 | 61 % | 39 % | 0,0024 | 71 % |
+| `sans_z` | 0,0682 | 65 % | 45 % | 0,0023 | 60 % |
+| `appendage_v1` | 0,0509 | 58 % | 22 % | 0,0087 | 63 % |
+
+Les vraies têtes ont une épaisseur de 0,0036.
+
+**Créature par créature :**
+- le Chamfer de `tête_encodeur` vaut en médiane 1,03 fois celui de la cible (quartiles 0,97 et 1,08) ;
+- 46 créatures sur 52 restent à moins de 1,2 fois la cible, contre 9 pour `généré` ;
+- la tête encodée fait mieux que la tête générée sur 45 créatures sur 52 ;
+- une créature n'a aucune tête encodée (moins de 10 points dans la zone de la tête) ; elle compte comme une tête perdue.
+
+**Sur la planche :** la tête encodée garde ce que la tête générée efface. Les oreilles et le museau de l'animal 9e47c14f, les cornes de l'animal 825e7ddb et le bord de la casquette du humanoïde b80a1870 sont rendus comme dans la cible.
+
+**Lecture.**
+- **Pour la première fois, un modèle rend des têtes nettes sur des créatures qu'il n'a jamais vues** : 87 % de têtes reconnues et un Chamfer de 0,033. C'est à 3 points et 3 % de la cible, contre 71 % et 0,062 pour le meilleur générateur de tête.
+- **Aucun entraînement n'est nécessaire** : ce sont les champs de l'essai 15, tels quels.
+- **L'épaisseur reste faible** (0,0022 contre 0,0036 pour les vraies têtes), comme pour la cible. Cette limite vient des champs eux-mêmes, pas de la façon de produire la tête.
+
+**Ce que ça suggère (avis du rédacteur, non testé) :**
+- La décision de l'utilisateur, « pas de nouvelle méthode de fusion de tête tant qu'aucun modèle ne dessine de visages nets », peut se réexaminer. Le chemin « points de la tête → encodeur des champs de l'essai 15 → décodage » en dessine, avec le décodage à la résolution 256.
+- La suite naturelle est de brancher ce chemin là où le pipeline a besoin d'une tête, à la place du générateur de tête. C'est à décider par l'utilisateur, qui connaît le pipeline cible.
+- Le générateur de tête par flot (§10 à §19) n'a plus de rôle dans ce montage. Il n'en retrouverait un que pour une génération sans points de tête, où il faudrait générer les points avant de les encoder (§22).
