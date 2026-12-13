@@ -74,3 +74,17 @@ def test_neck_pieces_join_the_neck_to_the_head():
     cloud = rng.uniform(-1, 1, size=(20000, 3)) * 0.05 + d.joints[2]          # a ball around the head's base
     assert neck_pieces(cloud, d, head_joints(union_skeleton([d]))) == 1
     assert neck_pieces(cloud[:0], d, head_joints(union_skeleton([d]))) == 0
+
+
+def test_face_pass_coverage_of_a_parent_alone_is_whole():
+    from data.axl.chimera_n import union_skeleton
+    from pipeline.head_measure import head_segment, head_zone
+    from scripts.face_pass_coverage import parent_coverage, pure_drift
+    from tests.test_chimera import dog
+    d = dog()
+    u = union_skeleton([d])
+    head = head_zone(u, [d])
+    segment = head_segment(u, head)
+    row = parent_coverage(u, 0, d, head, segment)
+    assert row["covered"] == 1.0 and row["zone_held"] == 1.0 and row["attach_role"] == "member"
+    assert pure_drift([d], u, head, segment) == [0.0]
