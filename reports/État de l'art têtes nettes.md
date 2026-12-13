@@ -1379,3 +1379,48 @@ Le projet n'est donc pas en retard sur la représentation. Ses faiblesses sont a
 - [PartRAG: Retrieval-Augmented Part-Level 3D Generation and Editing (arXiv 2602.17033)](https://arxiv.org/html/2602.17033)
 - [Occ-SDF Hybrid (arXiv 2303.09152)](https://arxiv.org/pdf/2303.09152.pdf)
 - [FlexiCubes: Flexible Isosurface Extraction (arXiv 2308.05371)](https://arxiv.org/abs/2308.05371)
+
+## 33. Les « morceaux » de tête étaient surtout du bruit de mesure (2026-12-14, sur CPU, sans Kaggle)
+
+**La question** (§32, piste 2) : les grumeaux des surfaces sont-ils de petites îles détachées de la tête, qu'un filtrage enlèverait ?
+
+**L'outil** (commit 4d20385, `scripts/head_islands.py`) lit les nuages de tête que les noyaux enregistrent (`*_heads.npz`), à pleine densité, sans rien décoder. Pour chaque morceau sauf le plus grand, il mesure sa part des points et son écart au plus grand, en espacements médians du nuage.
+
+**1. Les morceaux secondaires ne sont pas des îles.** Sur les têtes du noyau v22, ils se tiennent à un écart médian de 2,7 à 2,8 espacements (73 à 81 % à moins de 10 espacements). C'est juste au-dessus du seuil de liaison de `pieces` (`LINK` = 2,5 espacements). Et le plus grand morceau ne tient que 49 % des points en moyenne.
+
+**2. Le seuil de 2,5 coupe des surfaces parfaitement connexes.** J'ai fait 40 tirages aléatoires de 1 024 points, comme le fait la mesure, sur des formes d'un seul tenant :
+
+| Seuil de liaison | Sphère | Ellipsoïde aplati | Ellipsoïde allongé |
+|---|---|---|---|
+| 2,5 (celui du projet) | 4,65 morceaux (1 seul morceau : 3/40) | 6,32 (0/40) | 7,70 (0/40) |
+| 3 | 1,00 (40/40) | 1,55 (25/40) | 1,70 (22/40) |
+| 4 | 1,00 (40/40) | 1,00 (40/40) | 1,00 (40/40) |
+
+Un nuage tiré au hasard sur une surface a des trous plus grands que 2,5 fois l'espacement médian : le graphe de liaison se fragmente de lui-même. Avec un seuil de 4, deux sphères séparées de 0,4 rayon comptent bien pour 2, et celles qui sont plus proches se fondent. Le seuil de 4 garde donc un sens : il voit les vraies séparations à partir d'environ 4 espacements.
+
+**3. Les têtes, remesurées avec un seuil de 4** (mêmes nuages, même sous-échantillonnage de 1 024 points) :
+
+| Têtes | Seuil de 2,5 | Seuil de 4 | D'un seul morceau (seuil de 4) |
+|---|---|---|---|
+| Parents | 5,67 | 1,08 | 22/24 |
+| Fusion directe (v22) | 5,08 | 1,20 | 51/60 |
+| Passe visage sur le champ (v22) | 5,13 | 1,20 | 51/60 |
+| Collage, bande 0 (v21) | 5,58 | 1,13 | 52/60 |
+| Collage, bande 0,03 (v21) | 5,70 | 1,10 | 54/60 |
+
+Par poids, la fusion directe et la passe sur le champ ne dépassent pas 1,42 morceau (à 50/50). La seule différence nette entre méthodes est à 50/50 : 1,42 pour la fusion directe, contre 1,08 et 1,00 pour le collage.
+
+**Ce qui tombe :**
+- **La faiblesse 3 du §32 n'existe pas sous cette forme.** Les surfaces des champs ne sont pas grumeleuses : 22 têtes de parents sur 24 sont d'un seul morceau. La piste 2 (filtrer des îles) devient sans objet. L'épaisseur un peu faible (§23) reste, elle, une vraie mesure.
+- **Les verdicts de raccord des §27 à §31 reposaient sur `pieces` et `neck_pieces` avec le seuil de 2,5.** Ils mesuraient surtout le hasard du tirage. En particulier :
+  - le rejet du collage au §28 (« le raccord ne tient pas ») ;
+  - l'explication du §29 (« le nuage du parent est grumeleux ») ;
+  - le gain de raccord de la passe sur le champ au §30.
+  Le collage, remesuré, est au moins aussi d'un seul tenant que la fusion directe. Les nuages entiers des enfants n'ont pas été enregistrés : `neck_pieces` ne peut pas être recalculé sans un nouveau passage.
+- **Les mesures de morceaux des autres rapports** (fusion des têtes, notamment le §9) utilisent la même fonction et sont touchées de la même façon. Leurs comparaisons entre méthodes n'ont de valeur que si l'écart dépasse largement ce bruit.
+
+**Ce qui tient :** toutes les distances de Chamfer, les parts de tête perçues, la corrélation poids / part, les reconnaissances, et le diagnostic du §31. Aucune de ces mesures n'utilise `pieces`. La passe visage sur le champ rend toujours la tête 1,5 fois plus proche du parent dominant à 80/20 et 50/50.
+
+**Correction proposée (non faite) :** porter `LINK` de 2,5 à 4 dans `pipeline/head_measure.py`, avec un test sur des formes connexes tirées au hasard. Je ne l'ai pas changé : la constante sert à d'autres rapports, dont les chiffres changeraient tous. La décision revient à l'utilisateur. En attendant, `head_islands.py` documente le seuil calibré.
+
+**Conséquence pour la passe visage :** le collage du §27, écarté pour un raccord qui était un artefact, redevient un candidat. Il faut cependant le remesurer avec des critères qui ne reposent ni sur `pieces` au seuil de 2,5, ni sur une distance de Chamfer à son propre nuage source (§29, point 3).
