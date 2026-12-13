@@ -84,6 +84,7 @@ def head_couples(known: list, groups: dict, hand: list, extra: int = 0, excluded
 
 SHARE_POINTS = 4096          # head points kept for the Chamfer distances
 PIECE_POINTS = 1024          # head points the lumps are counted on: the count must not depend on how dense a cloud is
+NECK_MEASURE = 0.05          # neck band (data units) joined to the head when its lumps are counted with the neck
 
 
 def _subsample(points: np.ndarray, n: int, seed: int = 0) -> np.ndarray:
@@ -123,6 +124,19 @@ def head_row(child_cloud, child, union, head, segment, parent_heads, parent_fns)
             logits.append(torch.where(active, value, torch.zeros_like(value)).cpu().numpy())
         row["threshold_share"] = round(threshold_share(np.stack(logits)), 4)
     return row, pts
+
+
+def neck_pieces(cloud: np.ndarray, child, head: np.ndarray) -> int:
+    """Lumps of the head with the neck points closer than NECK_MEASURE to it: a head torn from its neck counts apart."""
+    from pipeline.head_measure import head_mask, pieces
+    pts = cloud[head_mask(cloud, child.joints, child.parents, head, neck_band=NECK_MEASURE)]
+    return pieces(_subsample(pts, PIECE_POINTS)) if len(pts) >= 10 else 0
+
+
+def dominant_parent(child, head: np.ndarray) -> int:
+    """The parent weighing most in the part of the child's first head joint (the first one on a tie)."""
+    top = int(np.flatnonzero(head)[0])
+    return int(np.argmax(np.asarray(child.weights[child.part[top]], np.float64)))
 
 
 def anchor_set(field, skel, union, i: int, head: np.ndarray) -> dict:
@@ -259,6 +273,8 @@ def main():
     parser.add_argument("--couples", type=int, default=None, help="only the first couples (a quick check)")
     parser.add_argument("--anchors", action="store_true", help="also measures the children whose head is decoded from "
                         "the matched anchors of the parents' heads (pipeline.head_blend)")
+    parser.add_argument("--face-pass", default=None, help="neck bands (data units), comma separated: also measures the "
+                        "children whose head is the dominant parent's, pasted on the direct blend (pipeline.face_pass.paste_head)")
     parser.add_argument("--anchor-variants", default="base", help="comma separated names of VARIANTS measured with --anchors")
     parser.add_argument("--out", required=True, help="prefix of the .png and .json outputs")
     args = parser.parse_args()
@@ -292,6 +308,7 @@ def main():
     head_starts = [float(x) for x in args.regenerate_head.split(",")] if args.regenerate_head else []
     bands = [float(x) for x in args.neck_band.split(",")]
     head_settings = [(t0, b) for t0 in head_starts for b in bands]
+    face_bands = [float(x) for x in args.face_pass.split(",")] if args.face_pass else []
     if starts or head_settings:
         from data.axl.dataset import AXLDataset
         from scripts.evaluate_axl import load_flow
@@ -342,6 +359,8 @@ def main():
         head_rows = {hs: [("", None) for _ in uuids] for hs in head_settings}
         variants = args.anchor_variants.split(",") if args.anchors else []
         anchor_rows = {v: [("", None) for _ in uuids] for v in variants}
+        face_rows = {fb: [("", None) for _ in uuids] for fb in face_bands}
+        own_heads = [parent_head_joints(union, i, head, s.parents) for i, s in enumerate(skeletons)]
         if args.anchors:
             anchor_sets = [anchor_set(f, s, union, i, head) for i, (f, s) in enumerate(zip(parent_fields, skeletons))]
             head_masks = [parent_head_joints(union, i, head, s.parents) for i, s in enumerate(skeletons)]
@@ -359,8 +378,27 @@ def main():
             row.append((label, pts))
             if pts is not None:
                 saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_direct"] = pts
+            if found:
+                found["neck_pieces"] = neck_pieces(cloud, child, head)
             measures.append(dict(base, weights=list(w), method="direct", **(found or {"missing": True})))
             print(uuids[0][:8], label, found, flush=True)
+            for fb in face_bands:
+                from pipeline.face_pass import paste_head
+                i = dominant_parent(child, head)
+                pasted = None
+                if cloud is not None:
+                    s = skeletons[i]
+                    pasted = paste_head(cloud, child.joints, child.parents, head, parent_fields[i][1], s.joints, s.parents,
+                                        own_heads[i], (union.pos[i][segment[0]], union.pos[i][segment[1]]),
+                                        (child.joints[segment[0]], child.joints[segment[1]]), neck_band=fb)
+                found, pts = head_row(pasted, child, union, head, segment, parent_heads, None)
+                if found:
+                    found["neck_pieces"] = neck_pieces(pasted, child, head)
+                face_rows[fb].append((f"{label} face {fb:g}", pts))
+                if pts is not None:
+                    saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_face{fb:g}"] = pts
+                measures.append(dict(base, weights=list(w), method=f"face pass {fb:g}", dominant=i, **(found or {"missing": True})))
+                print(uuids[0][:8], label, f"face pass {fb:g}", found, flush=True)
             for v in variants:
                 head_fn = anchor_logit(model, anchor_sets, child, union, head, segment, fn, parent_fields, head_masks, VARIANTS[v])
                 with torch.no_grad():
@@ -403,6 +441,7 @@ def main():
                 print(uuids[0][:8], label, f"head t0 {t0:g} band {b:g}", found, f"body moved {moved}", flush=True)
         plate.append(row)
         plate.extend(anchor_rows[v] for v in variants)
+        plate.extend(face_rows[fb] for fb in face_bands)
         plate.extend(regen_rows[t0] for t0 in starts)
         plate.extend(head_rows[hs] for hs in head_settings)
         _draw_heads(plate, f"{args.out}.png")
@@ -424,6 +463,8 @@ def main():
             if any("threshold_share" in m for m in rows) else None,
             "max_body_moved": max((m["body_moved"] for m in measures if m["method"] == method and m.get("body_moved") is not None),
                                   default=None),
+            "mean_neck_pieces": float(np.mean([m["neck_pieces"] for m in rows if "neck_pieces" in m]))
+            if any("neck_pieces" in m for m in rows) else None,
             "parent_mean_pieces": float(np.mean([x for m in rows for x in m["parent_pieces"]])) if rows else None,
         }
     with open(f"{args.out}.json", "w", encoding="utf-8") as f:

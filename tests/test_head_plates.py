@@ -51,3 +51,26 @@ def test_regenerated_head_without_head_returns_the_start_without_sampling():
     regen, mask, moved = regenerated_head(flow, None, [0, 1], _dog_child(), (0.5, 0.5), start, np.zeros(14, bool),
                                           t0=0.3, neck_band=0.03, device="cpu")
     assert flow.calls == [] and np.array_equal(regen, start) and not mask.any() and moved == 0.0
+
+
+def test_dominant_parent_reads_the_weights_of_the_first_head_joint_part():
+    from types import SimpleNamespace
+    import numpy as np
+    from scripts.head_plates import dominant_parent
+    head = np.array([False, False, True, True])
+    child = SimpleNamespace(part=np.array([0, 0, 1, 1]), weights=np.array([[0.9, 0.1], [0.3, 0.7]]))
+    assert dominant_parent(child, head) == 1
+    child.weights = np.array([[0.1, 0.9], [0.5, 0.5]])
+    assert dominant_parent(child, head) == 0                 # a tie goes to the first parent
+
+
+def test_neck_pieces_join_the_neck_to_the_head():
+    import numpy as np
+    from data.axl.chimera_n import head_joints, union_skeleton
+    from scripts.head_plates import neck_pieces
+    from tests.test_chimera import dog
+    d = dog()
+    rng = np.random.default_rng(0)
+    cloud = rng.uniform(-1, 1, size=(20000, 3)) * 0.05 + d.joints[2]          # a ball around the head's base
+    assert neck_pieces(cloud, d, head_joints(union_skeleton([d]))) == 1
+    assert neck_pieces(cloud[:0], d, head_joints(union_skeleton([d]))) == 0

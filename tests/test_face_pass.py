@@ -70,3 +70,26 @@ def test_generate_head_lands_on_the_head_joint():
 def test_head_gap_is_zero_on_the_real_head():
     real = _ball(4000, 2 * HEAD_RADIUS, 5)
     assert head_gap(real, real, CENTER) == 0.0
+
+
+def test_paste_head_swaps_the_child_head_for_the_moved_parent_head():
+    import numpy as np
+    from data.axl.chimera_n import head_joints, union_skeleton
+    from pipeline.face_pass import paste_head
+    from pipeline.head_measure import head_mask, segment_transform
+    from tests.test_chimera import dog
+    d = dog()
+    head = head_joints(union_skeleton([d]))
+    rng = np.random.default_rng(0)
+    child = rng.uniform(-1, 1, size=(3000, 3))
+    parent = rng.uniform(-1, 1, size=(3000, 3))
+    shift = np.array([0.0, 0.0, 2.0])                       # the parent stands elsewhere: its head must be moved back
+    ends = (d.joints[1], d.joints[3])
+    out = paste_head(child, d.joints, d.parents, head, parent + shift, d.joints + shift, d.parents, head,
+                     (ends[0] + shift, ends[1] + shift), ends)
+    body = child[~head_mask(child, d.joints, d.parents, head)]
+    pasted = parent[head_mask(parent, d.joints, d.parents, head)]
+    assert len(out) == len(body) + len(pasted)
+    assert np.allclose(out[:len(body)], body) and np.allclose(out[len(body):], pasted)
+    wider = paste_head(child, d.joints, d.parents, head, parent, d.joints, d.parents, head, ends, ends, neck_band=0.1)
+    assert len(wider) > len(out)

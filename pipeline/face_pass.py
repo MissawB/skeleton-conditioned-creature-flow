@@ -63,3 +63,18 @@ def head_skeleton_sensitivity(head_fm, a: dict, b: dict, z_b: torch.Tensor, num_
         real = cloud[(cloud - center).norm(dim=1) < radius] - center
         reals.append(real)
     return (compute_chamfer_distance(gens[0], gens[1]) / compute_chamfer_distance(reals[0], reals[1]).clamp_min(1e-12)).item()
+
+def paste_head(child_cloud, child_joints, child_parents, head, parent_cloud, parent_joints, parent_parents, parent_head,
+               parent_ends: tuple, child_ends: tuple, neck_band: float = 0.0):
+    """
+    (N,3) child cloud whose head is a parent's, numpy throughout: the child's points nearest to its head bones
+    (pipeline.head_measure.head_mask) are dropped, and the parent's head points, with those of its neck closer than
+    neck_band to them so that the head reaches into the child's neck, are moved rigidly (no scaling) so that the
+    parent's segment parent_ends = (attach, tip) positions lands on the child's child_ends.
+    """
+    import numpy as np
+    from pipeline.head_measure import head_mask, segment_transform
+    body = child_cloud[~head_mask(child_cloud, child_joints, child_parents, head)]
+    taken = parent_cloud[head_mask(parent_cloud, parent_joints, parent_parents, parent_head, neck_band=neck_band)]
+    moved = segment_transform(taken, *(np.asarray(p, np.float64) for p in (*parent_ends, *child_ends)))
+    return np.concatenate([body, moved.astype(child_cloud.dtype)])
