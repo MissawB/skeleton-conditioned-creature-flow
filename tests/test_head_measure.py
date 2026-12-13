@@ -141,3 +141,17 @@ def test_neck_band_adds_only_points_near_the_head():
 
 def test_head_mask_is_empty_without_head_joints():
     assert not head_mask(_neck_cloud(), dog().joints, dog().parents, np.zeros(len(dog().joints), bool), neck_band=0.03).any()
+
+
+def test_head_islands_give_each_lump_its_share_and_gap_to_the_largest():
+    from scripts.head_islands import kind_of, lumps
+    def sheet(n, step, at):
+        g = np.stack(np.meshgrid(np.arange(n), np.arange(n), indexing="ij"), -1).reshape(-1, 2) * step
+        return np.concatenate([g, np.zeros((len(g), 1))], 1) + at
+    big = sheet(60, 0.01, [0, 0, 0])                                  # 3600 points
+    small = sheet(30, 0.01, [3, 0, 0])                                # 900 points, far away, as dense
+    found = lumps(np.concatenate([big, small]))
+    assert len(found) == 2 and found[0][0] == 0.8 and found[1][0] == 0.2
+    assert found[0][1] == 0.0 and found[1][1] > 200
+    assert kind_of("0d5858a8_parent1") == "parent"
+    assert kind_of("0d5858a8_80-20_face_field_own") == "face_field_own" and kind_of("0d5858a8_80-20_direct") == "direct"
