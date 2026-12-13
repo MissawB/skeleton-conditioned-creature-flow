@@ -1337,12 +1337,12 @@ Le projet n'est donc pas en retard sur la représentation. Ses faiblesses sont a
 - Les têtes encodées sont un peu minces : 0,0022 d'épaisseur contre 0,0036 pour les vraies têtes (§23).
 
 **Ce que fait la littérature :**
-- **Pour les parties minces :** les hybrides occupation + distance signée (Occ-SDF Hybrid, ICCV 2023) et les échantillonnages renforcés près des structures minces. Une occupation seule tend à faire disparaître ou à épaissir mal ce qui est plus fin que l'écart entre deux échantillons.
+- **Pour les parties minces :** Occ-SDF Hybrid (Lyu et al., ICCV 2023) note que les structures minces ont peu de chances d'être échantillonnées. Une perte globale peut alors les effacer. Selon l'article, une distance signée y est plus sujette que l'occupation, d'où son hybride. Notre modèle est déjà en occupation : le levier qui nous concerne est l'échantillonnage. D'autres travaux (sur des vaisseaux ou des coques minces) renforcent l'échantillonnage près de ces structures.
 - **Pour l'extraction :** les marching cubes ne gardent pas les arêtes vives. Le dual contouring les garde, et FlexiCubes (Shen et al., SIGGRAPH 2023) en fait une extraction différentiable, réglable pendant l'apprentissage.
 
 **Ce que ça suggère pour le projet :**
 - **a. D'abord mesurer, sans rien entraîner :** combien des « morceaux » d'une tête de parent sont de petites îles loin de tout os, que l'on peut enlever par un filtrage des composantes connexes, et combien sont de vraies parties détachées. Si ce sont surtout des îles, un filtrage suffit, et toutes les mesures de morceaux du rapport sont à relire avec lui.
-- **b. Puis, si l'épaisseur compte :** ajouter une sortie de distance signée et plus d'échantillons près de la surface aux os de la tête, dans un prochain entraînement des champs.
+- **b. Puis, si l'épaisseur compte :** tirer plus de requêtes d'occupation près de la surface des os de la tête, dans un prochain entraînement des champs. Le modèle étant déjà en occupation, ajouter une distance signée n'est pas le premier levier.
 - **c. L'extraction par FlexiCubes ou dual contouring** ne vaut la peine que si l'on veut des maillages à arêtes vives à la sortie. Pour des têtes en nuages de points, elle ne changerait pas les mesures de ce rapport.
 
 ### 32.5 Faiblesse 4 : la zone de tête est définie par une règle sur l'union (§31)
@@ -1362,7 +1362,7 @@ Le projet n'est donc pas en retard sur la représentation. Ses faiblesses sont a
 | 3 | Tête retrouvée dans la bibliothèque puis encodée, pour les créatures générées | 1 | CPU, puis environ 1 h de Kaggle | Non |
 | 4 | Cascade positions → latents pour le générateur de tête | 1 | 3 à 7 h de Kaggle | Oui |
 | 5 | Raffinement des latents de tête des chimères, façon SALAD | 2 | 3 à 7 h de Kaggle | Oui, et décision de l'utilisateur |
-| 6 | Sortie de distance signée et échantillonnage renforcé aux os de tête | 3 | Un nouvel entraînement des champs | Oui |
+| 6 | Échantillonnage renforcé près de la surface des os de tête | 3 | Un nouvel entraînement des champs | Oui |
 
 **Mon avis :** les pistes 1 à 3 ne demandent aucun entraînement et répondent aux trois faiblesses les mieux mesurées. Le générateur de latents (piste 4) est le seul vrai chantier de modèle. Je ne l'ouvrirais qu'une fois décidé si le projet veut des têtes nouvelles ou seulement des têtes existantes bien posées. Dans le second cas, la piste 3 suffit.
 
