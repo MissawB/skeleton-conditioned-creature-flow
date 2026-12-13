@@ -1216,3 +1216,39 @@ Les deux zones ne sont pas complémentaires : il reste au cou des trous ou des r
 - **Critère proposé :** morceaux de cou au plus égaux à ceux de la fusion directe (+0,2), et Chamfer au parent dominant au moins 1,5 fois plus faible qu'en fusion directe aux poids 80/20, 50/50 et 20/80.
 
 Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
+
+## 30. Résultats de la passe visage sur le champ (2026-12-13, Kaggle, noyau v22)
+
+**Le passage :** 70 enfants par méthode, traités en 2 h 00 de GPU (7 217 s). Le code de sortie est 0 et aucun enfant ne manque. Les sorties sont dans `build/kaggle_e11/out/out/own/`. Le témoin de fusion directe redonne exactement les chiffres des noyaux v20 et v21.
+
+**Résumé, 14 couples × 5 poids, résolution 256 :**
+
+| Mesure | Fusion directe | Passe visage sur le champ (`face field own`) |
+|---|---|---|
+| Corrélation poids / part de tête | 0,922 | 0,887 |
+| Contrôle à 100/0 | 0,925 | 0,927 |
+| Morceaux de la tête | 5,10 | 4,93 |
+| Morceaux de la tête avec son cou | 4,60 | 4,30 |
+| Têtes d'un seul morceau | 6/70 | 7/70 |
+
+**Par poids** (Chamfer au parent dominant : médiane ; morceaux : moyennes) :
+
+| Poids | Chamfer, directe | Chamfer, passe | Rapport médian par enfant | Morceaux, directe / passe | Cou, directe / passe |
+|---|---|---|---|---|---|
+| 100/0 | 0,0141 | 0,0141 | — | 4,71 / 4,50 | 3,71 / 3,43 |
+| 80/20 | 0,0483 | 0,0317 | 0,74 | 4,21 / 4,07 | 4,64 / 3,93 |
+| 50/50 | 0,0914 | 0,0593 | 0,56 | 4,14 / 4,86 | 5,29 / 4,57 |
+| 20/80 | 0,0824 | 0,0678 | 0,85 | 5,50 / 4,36 | 4,07 / 4,43 |
+| 0/100 | 0,0137 | 0,0126 | — | 6,93 / 6,86 | 5,29 / 5,14 |
+
+Sur les 42 enfants aux poids mélangés, la passe rapproche la tête du parent dominant pour 35 d'entre eux. Le cou s'améliore sur 19 enfants, reste égal sur 5 et se dégrade sur 18.
+
+**Verdict au regard du critère du §29 : tenu pour le raccord, tenu pour la netteté à 80/20 et 50/50, pas à 20/80.**
+- **Raccord : tenu.** Le cou compte 4,30 morceaux contre 4,60 pour la fusion directe, avec un léger recul à 20/80 seulement (4,43 contre 4,07). C'est le premier assemblage qui ne dégrade pas le cou.
+- **Netteté : tenue à moitié.** Les Chamfer médianes baissent de 1,52× à 80/20 et de 1,54× à 50/50, mais de 1,22× seulement à 20/80. À 50/50, il n'y a plus de traits fantômes, puisque la tête vient d'un seul parent.
+- **Plancher :** la tête de la passe reste loin du plancher de 100/0 (0,014). Le gain est réel, mais partiel.
+- **La corrélation poids / part baisse** (0,887) : c'est attendu, puisque la tête suit le parent dominant au lieu de suivre le poids.
+
+**Petite anomalie :** aux poids purs, la passe devrait être exactement la fusion directe. C'est le cas pour 23 enfants sur 28, mais 5 diffèrent légèrement : leur nombre de points de tête change de 0,1 % à 14 %. La cause probable est une articulation de tête ou d'attache que le parent dominant ne tient pas entièrement, ce qui fait bouger son squelette de tête. Ce n'est pas encore vérifié.
+
+**Hypothèse pour 20/80 :** les couples sont ordonnés, et la zone de tête de l'union part de la tête la plus haute (`head_zone`). Quand le second parent domine, une partie de sa tête peut tomber hors de cette zone, ou n'y être tenue que comme porteur. La passe ne la lit alors qu'en partie. Un diagnostic sur CPU, sans décodage, peut le vérifier : la part des articulations de tête du parent dominant qui tombent dans la zone de tête de l'union, mise en regard du rapport de Chamfer de chaque enfant.
