@@ -1173,3 +1173,46 @@ Les deux zones ne sont pas complémentaires : il reste au cou des trous ou des r
 - **À 100/0**, la coupe devient exactement complémentaire, et le raccord doit rejoindre celui de la fusion directe.
 - **Aux poids mélangés**, il ne reste que l'écart de forme entre le cou du corps et celui du parent.
 - **Coût :** quelques lignes dans `paste_head`, testables sur CPU. On contrôle d'abord sur CPU, sur quelques couples à 100/0, que le cou rejoint la fusion directe, avant tout nouveau passage sur Kaggle.
+
+## 29. Correction de la passe visage : de la coupe au champ (2026-12-13, sur CPU, rien n'est encore envoyé)
+
+**1. La coupe commune ne corrige rien.** J'ai fait suivre aux deux coupes la même règle (§28) : tout le nuage du parent est déplacé, puis on y prend la zone de tête de l'enfant (`paste_head(..., cut="child")`). Le contrôle porte sur 4 couples à la résolution 128, 16 384 points, et compare les morceaux de la tête avec son cou :
+
+| Méthode | Tous poids | 100/0 |
+|---|---|---|
+| Fusion directe | 5,55 | 4,75 |
+| Collage, coupe de l'enfant (bande 0 / 0,03) | 6,40 / 6,00 | 8,00 / 7,00 |
+| Collage, coupe du parent (bande 0 / 0,03) | 6,20 / 6,05 | 7,75 / 6,50 |
+
+**2. La vraie cause : le nuage du parent.** À 100/0, la tête collée a exactement le nombre de morceaux de la tête du parent : 10, 4, 5 et 7 sur les 4 couples. Avec le même nombre de points, la fusion directe du même champ n'en a que 3 ou 4. La surface que le parent tire de son propre champ, sur son propre squelette, est plus grumeleuse que celle que la fusion directe tire de ce même champ. Coller ce nuage, c'est coller ses grumeaux.
+
+**3. Mise au point sur la netteté du §28.** La distance de Chamfer quasi nulle du collage (0,0001 à 100/0) est en partie un artefact : la référence de la mesure est justement le nuage du parent qu'on colle. Une méthode qui passe par le champ a pour plancher la fusion directe à 100/0, soit 0,0141 à la résolution 256 et 0,0165 ici.
+
+**4. La passe visage sur le champ** (commit 1c4a151) :
+- **`face_logit` :** une requête dont l'os le plus proche est un os de tête tenu par le parent dominant lit le champ de ce seul parent, ramené dans son squelette comme dans la fusion directe ; les autres requêtes lisent la fusion directe. À 100/0, c'est exactement la fusion directe (testé).
+- **`own_head_skeleton` :** les articulations de tête de l'enfant prennent la place de celles du parent dominant, déplacées sans changement d'échelle sur l'attache de l'enfant et sa direction attache → bout. Le corps ne bouge pas.
+- **`head_plates.py --face-field field,own`** mesure le champ seul (`face field`) et le champ sur le squelette de tête du parent dominant (`face field own`).
+- La suite complète passe : 514 tests réussis, 2 ignorés.
+
+**Contrôle sur CPU** (mêmes 4 couples, résolution 128) — Chamfer au parent dominant (médiane), morceaux de la tête, puis de la tête avec son cou :
+
+| Poids | Fusion directe | Champ seul | Champ + squelette du parent |
+|---|---|---|---|
+| 100/0 | 0,0165 / 3,50 / 4,75 | identique | identique |
+| 80/20 | 0,0363 / 7,75 / 5,25 | 0,0362 / 6,50 / 5,00 | 0,0273 / 3,25 / 4,00 |
+| 50/50 | 0,0576 / 3,25 / 4,25 | 0,0566 / 7,00 / 5,75 | 0,0255 / 5,00 / 4,75 |
+| 20/80 | 0,0993 / 7,50 / 7,00 | 0,0978 / 6,50 / 5,75 | 0,0925 / 5,50 / 4,00 |
+| 0/100 | 0,0335 / 6,50 / 6,50 | identique | identique |
+| Moyenne | — / 5,70 / 5,55 | — / 6,00 / 5,55 | — / 4,75 / 4,80 |
+
+**Ce que ça montre :**
+- **Le flou des têtes de chimère vient surtout du squelette de tête mélangé**, pas de la moyenne des champs. Lire le seul champ du parent dominant ne change presque rien à la distance de Chamfer (0,0362 contre 0,0363 à 80/20). Lui rendre aussi son squelette de tête la divise par 2,3 à 50/50 (0,0255 contre 0,0576) et rapproche du plancher de 100/0.
+- **Le raccord tient**, et il est même meilleur : 4,80 morceaux de cou contre 5,55 pour la fusion directe, et 4,75 morceaux de tête contre 5,70. Le champ reste continu de part et d'autre du cou, contrairement au collage de nuages.
+- **20/80 reste faible** (0,0925). Sur 4 couples, je ne peux pas dire si c'est une vraie limite (par exemple un parent dominant qui ne tient pas toute la tête de l'enfant) ou du bruit.
+
+**Prochain passage proposé sur Kaggle :** `head_plates.py --refine 0 --face-field own` sur les 14 couples × 5 poids, à la résolution 256, avec la fusion directe comme témoin.
+- **Durée estimée :** environ 1 h 50, plafond de 150 min.
+- **À envoyer :** une nouvelle version du paquet `creature-body-code`, de 25,1 Mo (25 072 994 octets). Elle contient le code suivi par git et les champs de l'essai 15, sans aucune donnée.
+- **Critère proposé :** morceaux de cou au plus égaux à ceux de la fusion directe (+0,2), et Chamfer au parent dominant au moins 1,5 fois plus faible qu'en fusion directe aux poids 80/20, 50/50 et 20/80.
+
+Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
