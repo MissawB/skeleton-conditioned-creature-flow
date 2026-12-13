@@ -155,3 +155,14 @@ def test_head_islands_give_each_lump_its_share_and_gap_to_the_largest():
     assert found[0][1] == 0.0 and found[1][1] > 200
     assert kind_of("0d5858a8_parent1") == "parent"
     assert kind_of("0d5858a8_80-20_face_field_own") == "face_field_own" and kind_of("0d5858a8_80-20_direct") == "direct"
+
+
+def test_pieces_keep_random_draws_on_a_connected_surface_whole():
+    for seed in range(20):
+        x = np.random.default_rng(seed).normal(size=(1024, 3))
+        x /= np.linalg.norm(x, axis=1, keepdims=True)
+        for scale in ([1, 1, 1], [1, 0.3, 0.15], [1, 0.12, 0.12]):      # sphere, flat and long ellipsoids
+            assert pieces(x * scale) == 1
+    a = np.random.default_rng(0).normal(size=(512, 3))
+    a /= np.linalg.norm(a, axis=1, keepdims=True)
+    assert pieces(np.concatenate([a, a + [2.4, 0, 0]])) == 2          # two spheres 0.4 radius apart

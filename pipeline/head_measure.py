@@ -12,7 +12,8 @@ from scipy.spatial import cKDTree
 from data.axl.chimera import _children
 
 MIN_PIECE = 0.02        # a lump holding less than this share of the head's points is a speck, not a piece
-LINK = 2.5              # two points are joined when closer than this many median spacings
+LINK = 4.0              # two points are joined when closer than this many median spacings: 2.5 broke random draws on
+                        # a connected surface into ~5 lumps (reports/État de l'art têtes nettes.md, §33)
 FIRM = 2.0              # a parent's logit beyond +-FIRM firmly holds a point inside or outside
 
 
