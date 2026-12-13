@@ -1049,3 +1049,24 @@ Les vraies têtes ont une épaisseur de 0,0036.
 - **Critère :** `--refine 0` doit rester à moins de 0,02 de `--refine 50` sur la corrélation et sur le contrôle. Si c'est le cas, l'assemblage de l'étape 3 vient ensuite.
 
 Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
+
+## 25. Préparation du test de fusion directe avec les champs encodés (2026-12-13, rien n'est encore envoyé)
+
+**La question** (§24) : en fusion directe, les codes de l'encodeur seul (`--refine 0`) donnent-ils des chimères aussi bonnes que les codes optimisés (`--refine 50`), avec les champs de l'essai 15 ?
+
+**Ce qui est fait :** aucune ligne de code nouvelle. `scripts/head_plates.py` reçoit seulement les champs de l'essai 15 (`--config configs/fields_trial15.yaml --checkpoint checkpoints/fields_trial15/model_epoch_080.pt`). Les couples et leurs étiquettes d'occupation sont déjà en ligne, dans le jeu d'évaluation.
+
+**Contrôle sur CPU :** un couple à basse résolution (64, 4 096 points), en `--refine 0`, tourne de bout en bout en 54 s et rend les mesures habituelles.
+
+**Noyau Kaggle prévu** (une session, plafond de 180 min). Deux passages de `head_plates.py` sur les 14 couples × 5 poids de la fusion des têtes (§9), à la résolution 256 :
+1. avec `--refine 0`, sorties dans `out/enc/` ;
+2. avec `--refine 50`, sorties dans `out/refine/`.
+
+**Durée estimée :** environ 1 h 50. Le §9 de la fusion des têtes avait mesuré 210 enfants en 2 h 45 ; ici, il y en a 140.
+
+**Ce qu'il faudra envoyer :** une nouvelle version du paquet de code `creature-body-code`, de 25,1 Mo. Il contient le code suivi par git et les champs de l'essai 15 (27 Mo non compressés), sans aucune donnée.
+
+**Lecture prévue :**
+- **Critère du §24 :** sans optimisation, la corrélation poids / part et le contrôle à 100/0 restent à moins de 0,02 des valeurs avec optimisation.
+- **On compare aussi :** les grumeaux, les têtes d'un seul morceau, et les chiffres de l'essai 14 du §9 (directe : 0,928 et 0,920).
+- **Si le critère tient**, l'étape suivante est l'assemblage de la passe visage (§24, étape 3).
