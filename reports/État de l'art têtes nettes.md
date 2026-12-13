@@ -1252,3 +1252,36 @@ Sur les 42 enfants aux poids mélangés, la passe rapproche la tête du parent d
 **Petite anomalie :** aux poids purs, la passe devrait être exactement la fusion directe. C'est le cas pour 23 enfants sur 28, mais 5 diffèrent légèrement : leur nombre de points de tête change de 0,1 % à 14 %. La cause probable est une articulation de tête ou d'attache que le parent dominant ne tient pas entièrement, ce qui fait bouger son squelette de tête. Ce n'est pas encore vérifié.
 
 **Hypothèse pour 20/80 :** les couples sont ordonnés, et la zone de tête de l'union part de la tête la plus haute (`head_zone`). Quand le second parent domine, une partie de sa tête peut tomber hors de cette zone, ou n'y être tenue que comme porteur. La passe ne la lit alors qu'en partie. Un diagnostic sur CPU, sans décodage, peut le vérifier : la part des articulations de tête du parent dominant qui tombent dans la zone de tête de l'union, mise en regard du rapport de Chamfer de chaque enfant.
+
+## 31. Diagnostic de la faiblesse à 20/80 (2026-12-14, sur CPU, sans Kaggle)
+
+**L'outil** (commit ci-dessus, `scripts/face_pass_coverage.py`) travaille sur les squelettes seuls, sans décodage. Pour chacun des 14 couples et chaque parent, il mesure :
+- la part de sa propre tête (`own_head_top` et son sous-arbre) que la zone de tête de l'union tient comme membre ;
+- la part de la zone de tête qu'il tient lui-même (`zone_held`) ;
+- son rôle aux deux bouts du segment de tête ;
+- le déplacement des articulations par `own_head_skeleton` aux poids purs.
+
+Il met ces valeurs en regard du rapport de Chamfer de chaque enfant du noyau v22 (passe visage / fusion directe). Résultats dans `build/local_face/coverage.json`.
+
+**1. L'hypothèse du §30 est réfutée.**
+- **Couverture :** la zone de tête couvre toujours 100 % de la tête du parent dominant, sur les 14 couples.
+- **Rôles :** le parent dominant est membre aux deux bouts du segment, à une exception près (une attache portée).
+- **Déplacement :** `own_head_skeleton` ne bouge aucune articulation aux poids purs.
+
+**2. La vraie cause : la tête de l'enfant garde aussi les os de tête de l'autre parent.** La zone de tête de l'union réunit les deux têtes. Quand le parent dominant n'en tient qu'une petite part (une seule articulation sur 7, sur 6 ou sur 24 pour certains parents à tête d'un seul os), les autres os de la zone restent ceux de l'autre parent. Ils sont réduits à son poids, mais ils sont bien présents, et la passe ne les touche pas : les requêtes qui en sont proches lisent toujours la fusion directe, c'est-à-dire le champ de l'autre parent. On ajoute une tête, on n'en retire aucune.
+
+Rapport de Chamfer de l'enfant en fonction de la part de la zone tenue par le parent dominant (42 enfants aux poids mélangés) :
+
+| Part de la zone tenue par le dominant | Enfants | Rapport médian | Enfants gagnant plus de 10 % |
+|---|---|---|---|
+| moins de 0,3 | 10 | 0,98 | 3 |
+| 0,3 à 0,7 | 15 | 0,58 | 14 |
+| 0,7 et plus | 17 | 0,46 | 14 |
+
+La corrélation de Spearman vaut −0,52 (p = 0,0004). Le 20/80 paraît plus faible parce que, dans les couples choisis à la main, le second parent est plus souvent celui qui a une tête d'un seul os : 4 des 5 échecs à 20/80 en sont.
+
+**3. L'anomalie aux poids purs n'en est pas une.** J'ai recalculé sur CPU, pour deux enfants concernés (d3ea521c à 0/100, 6e6920f4 à 100/0), le champ de la fusion directe et celui de la passe, sur 20 000 requêtes près du squelette. L'écart est exactement nul et aucun signe ne change. Les petites différences du noyau v22 viennent de l'arithmétique du GPU, qui dépend de la taille des lots décodés (la passe ne décode que les requêtes de tête). La méthode n'est pas en cause.
+
+**Correction proposée :** dans l'enfant de la passe visage, détacher de la zone de tête les articulations que le parent dominant ne tient pas. Leurs os disparaissent du squelette, aussi bien pour la recherche de l'os le plus proche que pour la fusion. Les requêtes de la tête retombent alors sur les os de tête du parent dominant, ou sur le cou.
+- **Coût :** quelques lignes dans `pipeline/face_pass.py`, testables sur CPU.
+- **Contrôle :** sur CPU, d'abord sur les couples à tête d'un seul os, où le gain attendu est le plus net.
