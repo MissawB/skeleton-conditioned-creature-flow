@@ -34,6 +34,10 @@ Trois questions précises :
    - **E2, environ 3 h.** Affiner `code_flow` en donnant plus de poids aux jetons de la tête.
    - **E3, environ 7 h.** Entraîner un générateur de codes réservé au sous-arbre de la tête.
    - **Ne pas relancer le modèle de tête dense en nuage de points.**
+5. **Résultat (§11 à §23, 2026-12-13) : des têtes nettes sur des créatures jamais vues, sans entraînement.** On donne les points de la tête à l'encodeur des champs de l'essai 15, puis on décode à la résolution 256. Sur 52 créatures de validation : 87 % de têtes reconnues et un Chamfer de 0,033, contre 90 % et 0,032 pour la cible, et 71 % et 0,062 pour le meilleur générateur de tête.
+   - **Tous les générateurs par flot plafonnent entre 60 et 71 %** (§11 à §19), même sur des créatures apprises.
+   - **La cause est trouvée (§20 à §22).** Les latents des ancres portent le détail. Le flot n'en tire que des versions plausibles, pas celles de la créature : il ne fait pas mieux que la moyenne des données. L'encodeur, lui, les lit directement dans les points.
+   - **Ce qui reste à décider (utilisateur) :** où brancher ce chemin dans le pipeline. Pour une génération sans points de tête, il faudrait générer les points avant de les encoder.
 
 ---
 
