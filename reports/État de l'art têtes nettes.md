@@ -1285,3 +1285,97 @@ La corrélation de Spearman vaut −0,52 (p = 0,0004). Le 20/80 paraît plus fai
 **Correction proposée :** dans l'enfant de la passe visage, détacher de la zone de tête les articulations que le parent dominant ne tient pas. Leurs os disparaissent du squelette, aussi bien pour la recherche de l'os le plus proche que pour la fusion. Les requêtes de la tête retombent alors sur les os de tête du parent dominant, ou sur le cou.
 - **Coût :** quelques lignes dans `pipeline/face_pass.py`, testables sur CPU.
 - **Contrôle :** sur CPU, d'abord sur les couples à tête d'un seul os, où le gain attendu est le plus net.
+
+## 32. État de l'art : où le modèle mériterait d'être amélioré (2026-12-14)
+
+**Méthode :** je pars des quatre faiblesses mesurées dans ce rapport, et je cherche pour chacune ce que la littérature récente propose. Les articles ont été lus à travers leurs résumés et leurs pages de projet, pas en entier : leurs chiffres ne sont pas repris ici. Les propositions sont classées de la moins chère à la plus chère ; aucune n'est lancée.
+
+### 32.1 Le modèle du projet, situé dans la littérature
+
+- **Les champs par os de `BoneFieldAE`** suivent la lignée de NASA (Deng et al., ECCV 2020) : une fonction d'occupation par partie, évaluée dans le repère de son os. Ils y ajoutent des ancres locales, avec une position et un latent chacune, ce qui les rapproche des représentations à latents locaux (grilles, ensembles de vecteurs).
+- **La fusion directe** (`pipeline/field_blend.py`) reprend explicitement CharacterMixer (Zhan, Fu et Ritchie, Eurographics 2024). Une distance signée par os, une correspondance hiérarchique entre les deux squelettes, et une interpolation linéaire des champs des os appariés. Les os d'un seul parent sont « virtuels ».
+- **Le générateur de codes** (`code_flow`, puis les flots de tête des §10 à §17) est une génération dans un espace latent structuré, comme 3DShape2VecSet (Zhang et al., SIGGRAPH 2023) ou TRELLIS (Xiang et al., 2024). La structure y est le squelette, au lieu d'un ensemble libre de vecteurs ou de voxels.
+
+Le projet n'est donc pas en retard sur la représentation. Ses faiblesses sont ailleurs.
+
+### 32.2 Faiblesse 1 : le générateur de latents ne tire que des têtes plausibles, pas la bonne (§11 à §22)
+
+**Ce qu'on a mesuré :** tous les flots plafonnent entre 60 et 71 % de reconnaissance, même sur des créatures apprises. Les latents d'ancre portent la perte (§20). Le flot en tire des versions aussi éloignées entre elles qu'elles le sont de la cible (§21). L'encodeur, qui lit ces latents dans des points réels, atteint 87 % (§23).
+
+**Ce que fait la littérature :**
+- **Génération en cascade :** d'abord la structure, ensuite les détails conditionnés par elle.
+  - SALAD (Koo et al., ICCV 2023) diffuse d'abord la place des parties, puis leurs latents propres conditionnés par cette place.
+  - TRELLIS génère d'abord les voxels occupés, puis un latent par voxel.
+  - LION (Zeng et al., NeurIPS 2022) sépare un latent global et des « points latents » qui portent le détail.
+- **Génération guidée par un exemple réel retrouvé dans une bibliothèque :** Phidias (ICLR 2025) et, au niveau des parties, PartRAG (2026) conditionnent la génération sur un modèle 3D retrouvé. Le générateur décide jusqu'où il le suit.
+
+**Ce que ça suggère pour le projet :**
+- **a. Récupérer une tête au lieu de la générer** : le coût le plus bas, et le plus en accord avec nos mesures. On choisit dans la bibliothèque la tête la plus proche (par le squelette de tête ou par un critère donné), on l'encode, puis on la pose par la passe visage. C'est exactement le chemin qui atteint 87 %. Pour une chimère, la tête retrouvée est simplement celle d'un parent : c'est ce que fait déjà la passe visage.
+- **b. Cascade positions → latents** pour un générateur de tête : un premier flot pour les positions des ancres, un second pour les latents, conditionné par les positions. C'est l'ordre de SALAD et de TRELLIS, qui n'a pas été essayé ici : les « deux étapes » du §16 étaient deux phases d'entraînement du même flot. Coût : un nouvel entraînement, de l'ordre de 3 à 7 h de Kaggle.
+- **c. Guidage par un exemple**, dans l'esprit de Phidias : le flot reçoit les latents encodés d'une tête retrouvée et apprend à s'en écarter. Plus coûteux, et seulement utile si l'on veut des têtes nouvelles plutôt que des têtes existantes.
+
+### 32.3 Faiblesse 2 : les têtes de chimère sont floues, et leurs os se mélangent (§26 à §31)
+
+**Ce qu'on a mesuré :**
+- Le flou vient surtout du squelette de tête mélangé, pas de la moyenne des champs (§29).
+- L'union garde les os de tête des deux parents (§31).
+- Avec la tête du parent dominant sur son propre squelette, la tête est 1,5 fois plus nette à 80/20 et 50/50 (§30).
+
+**Ce que fait la littérature :**
+- **CharacterMixer** classe les correspondances d'os : un pour un (« contraint »), un pour plusieurs (« lâche »), un pour rien (« virtuel »). Il n'interpole linéairement que les champs des os appariés. Nos ghosts de tête sont la limite connue de cette interpolation : deux têtes sans correspondance de traits ne se moyennent pas proprement.
+- **SPAGHETTI** (Hertz et al., 2022) et **SALAD** mélangent des parties de deux formes puis passent par un réseau de « mélange » (SPAGHETTI) ou par une passe de raffinement par diffusion (SALAD) qui rend la forme cohérente. C'est l'équivalent, pour les parties, de notre SDEdit, mais sur les latents au lieu des points.
+
+**Ce que ça suggère pour le projet :**
+- **a. Finir la passe visage** (détachement des os de l'autre parent, §31, en cours de contrôle). C'est la voie la moins chère et la plus avancée.
+- **b. Raffiner les latents de tête de la chimère** par une passe de bruit puis de débruitage dans le générateur de codes, à la manière de SALAD. Nos SDEdit sur les points ont échoué parce que le modèle de points floute (§1). Sur les latents, on garderait la netteté des champs. C'est une nouvelle méthode de fusion des têtes : la règle de l'utilisateur (§10 du rapport de fusion) l'interdisait tant qu'aucun modèle ne dessinait de têtes nettes. L'encodeur en dessine désormais (§23), mais la décision revient à l'utilisateur.
+
+### 32.4 Faiblesse 3 : les surfaces des champs sont grumeleuses et un peu minces (§23, §26, §29)
+
+**Ce qu'on a mesuré :**
+- Les têtes des parents, tirées de leur propre champ à la résolution 256, ont en moyenne 5,8 morceaux (§26).
+- La même tête lue à travers la fusion directe en a moins (§29) : une partie des grumeaux est donc du bruit d'extraction loin des os, que la fusion directe coupe.
+- Les têtes encodées sont un peu minces : 0,0022 d'épaisseur contre 0,0036 pour les vraies têtes (§23).
+
+**Ce que fait la littérature :**
+- **Pour les parties minces :** les hybrides occupation + distance signée (Occ-SDF Hybrid, ICCV 2023) et les échantillonnages renforcés près des structures minces. Une occupation seule tend à faire disparaître ou à épaissir mal ce qui est plus fin que l'écart entre deux échantillons.
+- **Pour l'extraction :** les marching cubes ne gardent pas les arêtes vives. Le dual contouring les garde, et FlexiCubes (Shen et al., SIGGRAPH 2023) en fait une extraction différentiable, réglable pendant l'apprentissage.
+
+**Ce que ça suggère pour le projet :**
+- **a. D'abord mesurer, sans rien entraîner :** combien des « morceaux » d'une tête de parent sont de petites îles loin de tout os, que l'on peut enlever par un filtrage des composantes connexes, et combien sont de vraies parties détachées. Si ce sont surtout des îles, un filtrage suffit, et toutes les mesures de morceaux du rapport sont à relire avec lui.
+- **b. Puis, si l'épaisseur compte :** ajouter une sortie de distance signée et plus d'échantillons près de la surface aux os de la tête, dans un prochain entraînement des champs.
+- **c. L'extraction par FlexiCubes ou dual contouring** ne vaut la peine que si l'on veut des maillages à arêtes vives à la sortie. Pour des têtes en nuages de points, elle ne changerait pas les mesures de ce rapport.
+
+### 32.5 Faiblesse 4 : la zone de tête est définie par une règle sur l'union (§31)
+
+**Ce qu'on a mesuré :** la zone de tête réunit les têtes des deux parents, et quand un parent a une tête d'un seul os, il n'en tient presque rien.
+
+**Ce que fait la littérature :** CharacterMixer construit la correspondance entre squelettes de façon hiérarchique, et traite explicitement les os sans correspondance. PartRAG et SALAD travaillent sur des parties apprises ou annotées plutôt que sur une règle géométrique.
+
+**Ce que ça suggère pour le projet :** rien à entraîner. La correction du §31 (détacher les os que le parent dominant n'a pas) est la version locale de la classe « virtuel » de CharacterMixer. À plus long terme, les parents à tête d'un seul os mériteraient un os de tête plus fin dans leur squelette, mais cela touche les données, pas le modèle.
+
+### 32.6 Classement (avis du rédacteur)
+
+| Rang | Piste | Faiblesse visée | Coût | Entraînement |
+|---|---|---|---|---|
+| 1 | Finir la passe visage (détachement, §31) | 2, 4 | CPU, puis environ 2 h de Kaggle | Non |
+| 2 | Mesurer les îles des surfaces, avec filtrage des composantes | 3 | CPU | Non |
+| 3 | Tête retrouvée dans la bibliothèque puis encodée, pour les créatures générées | 1 | CPU, puis environ 1 h de Kaggle | Non |
+| 4 | Cascade positions → latents pour le générateur de tête | 1 | 3 à 7 h de Kaggle | Oui |
+| 5 | Raffinement des latents de tête des chimères, façon SALAD | 2 | 3 à 7 h de Kaggle | Oui, et décision de l'utilisateur |
+| 6 | Sortie de distance signée et échantillonnage renforcé aux os de tête | 3 | Un nouvel entraînement des champs | Oui |
+
+**Mon avis :** les pistes 1 à 3 ne demandent aucun entraînement et répondent aux trois faiblesses les mieux mesurées. Le générateur de latents (piste 4) est le seul vrai chantier de modèle. Je ne l'ouvrirais qu'une fois décidé si le projet veut des têtes nouvelles ou seulement des têtes existantes bien posées. Dans le second cas, la piste 3 suffit.
+
+### Sources du §32
+
+- [CharacterMixer: Rig-Aware Interpolation of 3D Characters (arXiv 2402.15580)](https://arxiv.org/abs/2402.15580)
+- [NASA: Neural Articulated Shape Approximation (arXiv 1912.03207)](https://arxiv.org/abs/1912.03207)
+- [3DShape2VecSet (arXiv 2301.11445)](https://arxiv.org/abs/2301.11445)
+- [Structured 3D Latents for Scalable and Versatile 3D Generation, TRELLIS (arXiv 2412.01506)](https://arxiv.org/abs/2412.01506)
+- [LION: Latent Point Diffusion Models (arXiv 2210.06978)](https://arxiv.org/abs/2210.06978)
+- [SALAD: Part-Level Latent Diffusion (arXiv 2303.12236)](https://arxiv.org/abs/2303.12236)
+- [SPAGHETTI: Editing Implicit Shapes Through Part Aware Generation (arXiv 2201.13168)](https://arxiv.org/abs/2201.13168)
+- [Phidias, reference-augmented 3D generation (ICLR 2025)](https://arxiv.org/html/2409.11406v1)
+- [PartRAG: Retrieval-Augmented Part-Level 3D Generation and Editing (arXiv 2602.17033)](https://arxiv.org/html/2602.17033)
+- [Occ-SDF Hybrid (arXiv 2303.09152)](https://arxiv.org/pdf/2303.09152.pdf)
+- [FlexiCubes: Flexible Isosurface Extraction (arXiv 2308.05371)](https://arxiv.org/abs/2308.05371)
