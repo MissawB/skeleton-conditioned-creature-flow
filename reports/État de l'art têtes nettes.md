@@ -1255,7 +1255,7 @@ Sur les 42 enfants aux poids mélangés, la passe rapproche la tête du parent d
 
 ## 31. Diagnostic de la faiblesse à 20/80 (2026-12-14, sur CPU, sans Kaggle)
 
-**L'outil** (commit ci-dessus, `scripts/face_pass_coverage.py`) travaille sur les squelettes seuls, sans décodage. Pour chacun des 14 couples et chaque parent, il mesure :
+**L'outil** (commit d4d63d6, `scripts/face_pass_coverage.py`) travaille sur les squelettes seuls, sans décodage. Pour chacun des 14 couples et chaque parent, il mesure :
 - la part de sa propre tête (`own_head_top` et son sous-arbre) que la zone de tête de l'union tient comme membre ;
 - la part de la zone de tête qu'il tient lui-même (`zone_held`) ;
 - son rôle aux deux bouts du segment de tête ;
