@@ -1070,3 +1070,32 @@ Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
 - **Critère du §24 :** sans optimisation, la corrélation poids / part et le contrôle à 100/0 restent à moins de 0,02 des valeurs avec optimisation.
 - **On compare aussi :** les grumeaux, les têtes d'un seul morceau, et les chiffres de l'essai 14 du §9 (directe : 0,928 et 0,920).
 - **Si le critère tient**, l'étape suivante est l'assemblage de la passe visage (§24, étape 3).
+
+## 26. Résultats de la fusion directe avec les champs encodés (2026-12-13, Kaggle, noyau v20)
+
+**Le passage :** le noyau v20 a traité 140 enfants en 2 h 05 de GPU (7 506 s). Les deux commandes se terminent sans erreur (codes de sortie 0 et 0) et aucun enfant ne manque. Les sorties sont dans `build/kaggle_e9/out/out/{enc,refine}/`.
+
+**Fusion directe, 14 couples × 5 poids, résolution 256 :**
+
+| Mesure | Essai 15, `--refine 0` (encodeur seul) | Essai 15, `--refine 50` | Essai 14, §9 |
+|---|---|---|---|
+| Corrélation poids / part de tête | 0,922 | 0,928 | 0,928 |
+| Contrôle à 100/0 | 0,925 | 0,921 | 0,920 |
+| Grumeaux moyens (enfants) | 5,1 | 4,96 | 4,5 |
+| Grumeaux moyens (parents) | 5,79 | 5,93 | — |
+| Têtes d'un seul morceau | 6/70 | 5/70 | 8/70 |
+| Part au seuil mélangé | 0,067 | 0,099 | — |
+
+**Verdict au regard du critère du §24 : le critère tient.**
+- La corrélation n'est qu'à 0,005 de la version optimisée, le contrôle à 0,004, dans un sens comme dans l'autre. Les deux écarts restent bien sous le seuil de 0,02.
+- Sans optimisation, la fusion directe garde donc sa qualité, et ce pour un seul passage de l'encodeur au lieu de 50 pas d'Adam.
+
+**Par rapport à l'essai 14 :** les champs de l'essai 15 donnent la même corrélation et le même contrôle. Ils laissent un peu plus de grumeaux (5,0 contre 4,5) et un peu moins de têtes d'un seul morceau (5 ou 6 contre 8 sur 70). Les parents de l'essai 15 ont eux-mêmes environ 5,8 à 5,9 morceaux : ces grumeaux viennent des champs, pas de la fusion. Les enfants en ont même un peu moins que leurs parents.
+
+**Ce que ce test ne mesure pas :**
+- **La netteté du visage dans la chimère :** les mesures portent sur la part de tête et la forme en morceaux, pas sur la reconnaissance.
+- **Les traits fantômes à 50/50**, qui restent présents (§24).
+
+**Étape suivante proposée :** l'assemblage de la passe visage (§24, étape 3). Il s'agit de prendre la tête encodée du parent dominant, de la poser sur le corps de la chimère avec `pipeline/face_pass.blend_head`, puis de mesurer la reconnaissance de la tête dans l'enfant.
+- **Préparation et contrôle :** sur CPU.
+- **Mesure complète :** elle demandera un nouveau passage sur Kaggle, soumis à l'accord de l'utilisateur.
