@@ -1331,6 +1331,8 @@ Le projet n'est donc pas en retard sur la représentation. Ses faiblesses sont a
 
 ### 32.4 Faiblesse 3 : les surfaces des champs sont grumeleuses et un peu minces (§23, §26, §29)
 
+> **Note du §33 :** les grumeaux étaient un artefact de la mesure `pieces` (seuil de liaison trop court). Avec un seuil calibré, 22 têtes de parents sur 24 sont d'un seul morceau. Seule l'épaisseur reste une vraie faiblesse.
+
 **Ce qu'on a mesuré :**
 - Les têtes des parents, tirées de leur propre champ à la résolution 256, ont en moyenne 5,8 morceaux (§26).
 - La même tête lue à travers la fusion directe en a moins (§29) : une partie des grumeaux est donc du bruit d'extraction loin des os, que la fusion directe coupe.
