@@ -1022,3 +1022,30 @@ Les vraies têtes ont une épaisseur de 0,0036.
 - La décision de l'utilisateur, « pas de nouvelle méthode de fusion de tête tant qu'aucun modèle ne dessine de visages nets », peut se réexaminer. Le chemin « points de la tête → encodeur des champs de l'essai 15 → décodage » en dessine, avec le décodage à la résolution 256.
 - La suite naturelle est de brancher ce chemin là où le pipeline a besoin d'une tête, à la place du générateur de tête. C'est à décider par l'utilisateur, qui connaît le pipeline cible.
 - Le générateur de tête par flot (§10 à §19) n'a plus de rôle dans ce montage. Il n'en retrouverait un que pour une génération sans points de tête, où il faudrait générer les points avant de les encoder (§22).
+
+## 24. Proposition de branchement : la passe visage par encodage (2026-12-13, rien n'est encore lancé)
+
+**Le point de départ.** Le rapport sur la fusion des têtes (§10, décision du 2026-12-09) a arrêté les essais de fusion. Il disait : « le prochain levier est la netteté de surface ou la passe visage, pas la méthode de fusion ». Toutes les pistes butaient sur un dessinateur flou, `appendage_v1` ou le modèle de tête dense en pause (`pipeline/face_pass.generate_head`). Le §23 en fournit un net, à condition de partir de points réels de tête. Dans une chimère, ces points existent : ce sont ceux des parents, tirés d'une bibliothèque fixe.
+
+**Le branchement proposé (avis du rédacteur, non testé) :** remplacer le dessinateur de la passe visage par l'encodeur des champs.
+1. **Tête de chaque parent.** On fait passer les vrais points du parent dans l'encodeur de l'essai 15, **sans optimisation** (§22-§23), et on garde les codes de ses os de tête.
+2. **Tête de l'enfant.** On applique la fusion directe (`pipeline/field_blend.blended_logit`), qui reste la méthode de fusion la plus propre (fusion des têtes, §9), restreinte aux os de tête. On décode à la résolution 256.
+3. **Assemblage.** On pose cette tête sur le corps de la chimère, quelle que soit la méthode du corps (fusion directe ou générateur), avec le fondu radial au cou qui existe déjà (`pipeline/face_pass.blend_head`).
+
+**Ce que ça apporte :**
+- **Une tête nette sans entraînement :** au poids 100/0, la tête est celle du parent encodé, soit environ 87 % de reconnaissance d'après le §23.
+- **Plus besoin de l'optimisation des codes.** Elle demandait les étiquettes d'occupation du parent, donc seuls les parents de la bibliothèque y avaient accès. L'encodeur seul accepte n'importe quel parent qui a un nuage de points et un squelette, et il coûte un seul passage au lieu de 50 pas d'Adam.
+- **Rien de neuf côté fusion :** la règle de l'utilisateur sur les méthodes de fusion est respectée, puisqu'on reprend la fusion directe telle quelle.
+
+**Ce que ça ne règle pas :**
+- **Les traits fantômes à 50/50.** La fusion directe fait toujours la moyenne de deux champs sans correspondance (fusion des têtes, §2). Netteté et mélange sont deux problèmes distincts : seul le premier est réglé.
+- **L'épaisseur des têtes**, un peu faible (§23), qui vient des champs eux-mêmes.
+- **Le changement d'essai.** Les mesures de fusion du §9 utilisaient les champs de l'essai 14 ; il faut les refaire avec ceux de l'essai 15.
+
+**Premier test proposé : aucune nouvelle ligne de code.** `scripts/head_plates.py` accepte déjà `--config`, `--checkpoint` et `--refine` ; avec `--refine 0`, `refine_codes` rend les codes de l'encodeur tels quels.
+- **Le test :** la fusion directe sur les 14 couples × 5 poids du §9 de la fusion des têtes, avec les champs de l'essai 15, en `--refine 0` puis en `--refine 50`.
+- **Coût estimé :** environ 1 h de GPU sur Kaggle, ou plusieurs heures sur CPU.
+- **On regarde :** la corrélation poids / part, le contrôle à 100/0, les grumeaux et les têtes d'un seul morceau.
+- **Critère :** `--refine 0` doit rester à moins de 0,02 de `--refine 50` sur la corrélation et sur le contrôle. Si c'est le cas, l'assemblage de l'étape 3 vient ensuite.
+
+Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
