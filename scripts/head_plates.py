@@ -270,6 +270,7 @@ def main():
     parser.add_argument("--extra-couples", type=int, default=REVIEWED_EXTRA, help="random animal couples added to the "
                         "hand-picked ones (the default: those whose head zones were reviewed)")
     parser.add_argument("--seed", type=int, default=0, help="draw of the extra couples")
+    parser.add_argument("--only", default=None, help="comma separated uuid prefixes of first parents: only these couples")
     parser.add_argument("--couples", type=int, default=None, help="only the first couples (a quick check)")
     parser.add_argument("--anchors", action="store_true", help="also measures the children whose head is decoded from "
                         "the matched anchors of the parents' heads (pipeline.head_blend)")
@@ -277,7 +278,8 @@ def main():
                         "children whose head is the dominant parent's, pasted on the direct blend (pipeline.face_pass.paste_head)")
     parser.add_argument("--face-field", default=None, help="field, own or both, comma separated: also measures the children "
                         "whose head bones read the dominant parent's field alone, the rest the direct blend "
-                        "(pipeline.face_pass.face_logit), on the child's head bones (field) or the dominant parent's (own)")
+                        "(pipeline.face_pass.face_logit), on the child's head bones (field), the dominant parent's (own), or "
+                        "the dominant parent's without the head bones it lacks (detached, pipeline.face_pass.detach_other_head)")
     parser.add_argument("--face-cut", default="child", help="cuts of --face-pass, comma separated: child (the parent's "
                         "points in the child's head zone, after the move) or parent (its own head zone, before the move)")
     parser.add_argument("--anchor-variants", default="base", help="comma separated names of VARIANTS measured with --anchors")
@@ -308,6 +310,8 @@ def main():
     groups = {u: str(ds.groups[index[u]]) for u in position}
     couples = head_couples(sorted(position), groups, COUPLES, extra=args.extra_couples, seed=args.seed)
     couples = couples[:args.couples] if args.couples else couples
+    if args.only:
+        couples = [c for c in couples if any(c[0].startswith(p) for p in args.only.split(","))]
     chunk = 65536 // max(model.anchors // 4, 1)
     starts = [float(x) for x in args.regenerate.split(",")] if args.regenerate else []
     head_starts = [float(x) for x in args.regenerate_head.split(",")] if args.regenerate_head else []
@@ -365,7 +369,7 @@ def main():
         variants = args.anchor_variants.split(",") if args.anchors else []
         anchor_rows = {v: [("", None) for _ in uuids] for v in variants}
         face_rows = {fb: [("", None) for _ in uuids] for fb in face_bands}
-        field_rows = {name: [("", None) for _ in uuids] for name in ("face field", "face field own")}
+        field_rows = {name: [("", None) for _ in uuids] for name in ("face field", "face field own", "face field detached")}
         own_heads = [parent_head_joints(union, i, head, s.parents) for i, s in enumerate(skeletons)]
         if args.anchors:
             anchor_sets = [anchor_set(f, s, union, i, head) for i, (f, s) in enumerate(zip(parent_fields, skeletons))]
@@ -418,10 +422,12 @@ def main():
                 measures.append(dict(base, weights=list(w), method=f"anchors {v}", **(found or {"missing": True})))
                 print(uuids[0][:8], label, "anchors", v, found, flush=True)
             if args.face_field:
-                from pipeline.face_pass import face_logit, own_head_skeleton
+                from pipeline.face_pass import detach_other_head, face_logit, own_head_skeleton
                 i = dominant_parent(child, head)
                 kids = {"field": ("face field", lambda: child),
-                        "own": ("face field own", lambda: own_head_skeleton(child, union, head, i, segment))}
+                        "own": ("face field own", lambda: own_head_skeleton(child, union, head, i, segment)),
+                        "detached": ("face field detached", lambda: detach_other_head(
+                            own_head_skeleton(child, union, head, i, segment), union, head, i))}
                 for name, make in (kids[v] for v in args.face_field.split(",")):
                     kid = make()
                     kid_blend = lambda q, kid=kid: blended_logit([f[0] for f in parent_fields], q.to(_device), kid, union)

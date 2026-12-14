@@ -157,3 +157,27 @@ def test_own_head_skeleton_moves_the_dominant_head_onto_the_child_and_leaves_the
     assert np.allclose(np.linalg.norm(own.joints[k] - own.joints[a], axis=1), np.linalg.norm(u.pos[0][k] - u.pos[0][a], axis=1))
     pure = fuse_n(skels, (1.0, 0.0), seed=0, union=u)
     assert np.allclose(own_head_skeleton(pure, u, head, 0, segment).joints, pure.joints)
+
+
+def test_detach_other_head_drops_the_bones_the_dominant_parent_lacks():
+    import numpy as np
+    import torch
+    from data.axl.chimera_n import fuse_n, union_skeleton
+    from pipeline.face_pass import detach_other_head
+    from pipeline.field_blend import _nearest_bone
+    from pipeline.head_measure import head_zone
+    from tests.test_chimera import dog
+    from tests.test_chimera_n import _dog_with
+    ears = _dog_with([3, 3], np.array([[0.75, 0.65, 0.08], [0.75, 0.65, -0.08]]))
+    skels = [dog(), ears]
+    u = union_skeleton(skels)
+    head = head_zone(u, skels)
+    child = fuse_n(skels, (0.2, 0.8), seed=0, union=u)
+    lacking = head & (u.role[0] == 0)
+    assert lacking.any()
+    cut = detach_other_head(child, u, head, 0)
+    assert (cut.parents[lacking] == -1).all() and np.array_equal(cut.parents[~lacking], child.parents[~lacking])
+    q = torch.from_numpy(child.joints[lacking]).float()          # queries on the ears' tips
+    bone, _ = _nearest_bone(q, torch.from_numpy(cut.joints).float(), torch.from_numpy(cut.parents).long())
+    assert not lacking[bone.numpy()].any()
+    assert np.array_equal(detach_other_head(child, u, head, 1).parents, child.parents)   # the eared parent holds all

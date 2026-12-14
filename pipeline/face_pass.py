@@ -129,3 +129,16 @@ def own_head_skeleton(child, union, head, dominant: int, segment: tuple):
     mask = np.asarray(head, bool) & (np.asarray(union.role[dominant]) != 0)
     joints[mask] = segment_transform(pos[mask], pos[attach], pos[tip], joints[attach], joints[tip]).astype(joints.dtype)
     return dataclasses.replace(child, joints=joints)
+
+
+def detach_other_head(child, union, head, dominant: int):
+    """
+    Copy of the child whose head joints the dominant parent does not hold (absent from it) lose their bone: their
+    parent becomes -1, so that no query takes them as its nearest bone, in the face pass as in the direct blend, and
+    the head is the dominant parent's alone instead of its head added to the other parents' shrunk ones.
+    """
+    import dataclasses
+    import numpy as np
+    other = np.asarray(head, bool) & (np.asarray(union.role[dominant]) == 0)
+    parents = np.where(other, -1, np.asarray(child.parents)).astype(np.asarray(child.parents).dtype)
+    return dataclasses.replace(child, parents=parents)
