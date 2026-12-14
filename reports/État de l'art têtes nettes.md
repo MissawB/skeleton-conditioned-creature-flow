@@ -1458,3 +1458,40 @@ Par poids, la fusion directe et la passe sur le champ ne dépassent pas 1,42 mor
   - morceaux de cou (seuil de 4) au plus égaux à ceux de la fusion directe, à 0,1 près.
 
 Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
+
+## 35. Détachement sur Kaggle : le critère est rempli (2026-12-14, noyau v23)
+
+**Le noyau :** `head_plates.py --refine 0 --face-field detached --face-pass 0` sur les 14 couples × 5 poids, à la résolution 256. Il a tourné 1 h 56 de GPU. La fusion directe sert de témoin. Les résultats sont dans `build/kaggle_e12/out/out/detached/heads.json`. Toutes les mesures de morceaux sont au seuil de 4 (§33).
+
+| Poids | Fusion directe | Avec détachement | Rapport médian | Couples améliorés | Collage (`face pass child 0`) |
+|---|---|---|---|---|---|
+| 100/0 | 0,0141 / 1,00 | 0,0141 / 1,00 | 1,00 | 1/14 | 0,0001 / 1,00 |
+| 80/20 | 0,0483 / 1,14 | 0,0191 / 1,07 | 0,39 | 13/14 | 0,0080 / 1,00 |
+| 50/50 | 0,0914 / 1,43 | 0,0231 / 1,14 | 0,32 | 14/14 | 0,0172 / 1,36 |
+| 20/80 | 0,0824 / 1,29 | 0,0216 / 1,57 | 0,25 | 14/14 | 0,0120 / 1,43 |
+| 0/100 | 0,0137 / 1,29 | 0,0107 / 1,29 | 1,00 | 3/14 | 0,0013 / 1,29 |
+
+(Chamfer médiane au parent dominant / morceaux de cou moyens. Le rapport compare chaque enfant détaché au même enfant en fusion directe.)
+
+| Résumé sur les 70 enfants | Fusion directe | Avec détachement | Collage |
+|---|---|---|---|
+| Morceaux de cou moyens | 1,23 | 1,21 | 1,21 |
+| Têtes d'un seul morceau | 61/70 | 60/70 | 57/70 |
+| Morceaux moyens de la tête | 1,17 | 1,17 | 1,21 |
+| Corrélation part de tête / poids | 0,922 | 0,888 | 0,885 |
+
+(Les parents seuls ont 1,07 morceau en moyenne.)
+
+**Le critère du §34 est rempli :**
+- À 50/50, la tête est 4,0 fois plus proche du parent dominant (0,0231 contre 0,0914). À 20/80, elle l'est 3,8 fois (0,0216 contre 0,0824). Le seuil était de 1,5.
+- À 80/20, le rapport médian est de 0,39, et 13 couples sur 14 s'améliorent. Le recul vu sur CPU au §34 (5 couples, résolution 128) était donc du bruit.
+- Les morceaux de cou moyens sont de 1,21 contre 1,23, donc pas de recul.
+
+**Ce que ça montre :**
+- **La tête suit enfin le parent dominant à tous les poids mixtes.** Les têtes de chimère n'étaient pas floues faute de capacité du modèle : l'union gardait les os de tête de l'autre parent (§31). Une fois ces os détachés, les têtes mixtes sont à peu près aussi proches de leur parent que celles des poids purs en fusion directe (0,019 à 0,023 contre 0,014).
+- **À 0/100, le gain est plus faible qu'au §34** (0,0107 contre 0,0137, 3 couples sur 14 améliorés). Le creusement de la tête par les os de l'autre parent ne touche donc que quelques couples à poids pur.
+- **Point faible : le cou à 20/80** (1,57 morceau contre 1,29). Trois enfants en sont la cause : e969eddb × 8d965d3b passe de 2 à 4 morceaux de cou, et les deux enfants de a7752c05 (8fd5b28b, 3b80b35d) passent de 1 à 2, avec une tête en 2 morceaux. Au §34, le détachement donnait déjà 1,4 morceau à ce poids sur CPU. C'est le seul poids où le raccord recule. La moyenne reste bonne parce que 50/50 gagne autant (1,43 vers 1,14).
+- **La baisse de corrélation entre part de tête et poids (0,922 vers 0,888) est voulue.** La tête n'est plus mélangée au prorata des poids, elle vient du parent dominant.
+- **Le collage, remesuré au nouveau seuil, n'est plus rejeté :** 1,21 morceau de cou, comme le détachement. Il reste plus proche du parent dominant, mais par construction, puisqu'il recopie ses points. Il produit un nuage de points et non un champ, donc il ne remplace pas le détachement dans la chaîne qui extrait les surfaces.
+
+**Conclusion :** le blocage des têtes nettes chez les chimères est levé par le détachement des os de tête de l'autre parent, sans entraînement ni nouvelle donnée. Il reste deux choses à faire : en faire le comportement par défaut de la fusion, et regarder le raccord du cou des trois enfants à 20/80.
