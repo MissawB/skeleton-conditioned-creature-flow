@@ -1426,3 +1426,35 @@ Par poids, la fusion directe et la passe sur le champ ne dépassent pas 1,42 mor
 **Correction faite** (2026-12-14, à la demande de l'utilisateur) : `LINK` passe de 2,5 à 4 dans `pipeline/head_measure.py`. Un test vérifie que des tirages aléatoires sur une sphère et sur deux ellipsoïdes restent d'un seul morceau, et que deux sphères écartées de 0,4 rayon en font bien deux. La suite complète passe : 518 tests réussis, 2 ignorés. Toutes les mesures de morceaux (`pieces`, `neck_pieces`, `one_piece`, `mean_pieces`) calculées à partir de maintenant se lisent avec ce seuil. Celles des §1 à §31 de ce rapport, et celles du rapport sur la fusion des têtes, restent au seuil de 2,5 : elles ne se comparent pas aux nouvelles.
 
 **Conséquence pour la passe visage :** le collage du §27, écarté pour un raccord qui était un artefact, redevient un candidat. Il faut cependant le remesurer avec des critères qui ne reposent ni sur `pieces` au seuil de 2,5, ni sur une distance de Chamfer à son propre nuage source (§29, point 3).
+
+## 34. Détachement des os de tête de l'autre parent (2026-12-14, sur CPU, rien n'est encore envoyé)
+
+**La correction** (§31, commit c6db026) : `pipeline/face_pass.detach_other_head` retire leur os aux articulations de la zone de tête que le parent dominant n'a pas (leur parent devient −1). Aucune requête ne les prend plus pour os le plus proche, ni dans la passe visage, ni dans la fusion directe qu'elle complète. La tête est alors celle du seul parent dominant, au lieu de sa tête ajoutée aux têtes réduites des autres. `head_plates.py --face-field detached` l'applique après `own_head_skeleton`. `--only` restreint la mesure à quelques couples.
+
+**Contrôle sur CPU :** 5 couples à la résolution 128, 16 384 points. Quatre ont un parent à tête d'un seul os (0d5858a8, d3ea521c, bf56efa4, 59c5baa2) et 6c762edf sert de témoin. Les morceaux sont remesurés au nouveau seuil de 4 (§33) sur les têtes enregistrées.
+
+| Poids | Fusion directe | Champ + squelette du parent (§29) | Avec détachement |
+|---|---|---|---|
+| 100/0 | 0,0156 / 1,0 | 0,0156 / 1,0 | 0,0156 / 1,0 |
+| 80/20 | 0,0345 / 1,2 | 0,0447 / 1,2 | 0,0353 / 1,2 |
+| 50/50 | 0,0765 / 1,0 | 0,0611 / 1,0 | 0,0267 / 1,0 |
+| 20/80 | 0,0932 / 1,0 | 0,0802 / 1,2 | 0,0235 / 1,4 |
+| 0/100 | 0,0187 / 1,4 | 0,0187 / 1,4 | 0,0127 / 1,4 |
+
+(Chamfer médiane au parent dominant / morceaux moyens de la tête.)
+
+**Ce que ça montre :**
+- **Le détachement règle la faiblesse diagnostiquée au §31.** À 20/80, la tête est 4 fois plus proche du parent dominant qu'en fusion directe (0,0235 contre 0,0932), et à 50/50, 2,9 fois (0,0267 contre 0,0765). Les quatre couples à tête d'un seul os passent d'un rapport de 1,00 à 1,03 à un rapport de 0,17 à 0,30 à 20/80.
+- **Il améliore même le poids pur 0/100** (0,0127 contre 0,0187). Dans la fusion directe, les os de tête de l'autre parent restent dans le squelette de l'enfant à ce poids. Ils y captent des requêtes et leur donnent la valeur « hors de la forme », ce qui creuse la tête du parent dominant. Ce défaut touche donc aussi la fusion directe seule, pas seulement la passe visage.
+- **Le raccord ne se dégrade pas.** Au nouveau seuil, toutes les têtes ont entre 1,0 et 1,4 morceau, comme la fusion directe.
+- **80/20 ne gagne rien en médiane** (0,0353 contre 0,0345), et le témoin 6c762edf y recule (rapport de 1,3). Sur 5 couples, je ne sais pas encore si c'est une limite ou du bruit.
+
+**Noyau Kaggle prévu** (une session, plafond de 150 min) : `head_plates.py --refine 0 --face-field detached --face-pass 0` sur les 14 couples × 5 poids, à la résolution 256. La fusion directe sert de témoin. Le collage (`face pass 0`) est remesuré, puisque son rejet reposait sur l'ancienne mesure (§33). Toutes les mesures de morceaux, y compris `neck_pieces`, sont au nouveau seuil de 4.
+- **Durée estimée :** environ 2 h, comme le noyau v22 (une surface de plus que la fusion directe ; le collage ne décode rien).
+- **À envoyer :** une nouvelle version du paquet `creature-body-code`, de 25,1 Mo (25 077 570 octets). Elle contient le code suivi par git et les champs de l'essai 15, sans aucune donnée.
+- **Critère proposé :**
+  - Chamfer au parent dominant au moins 1,5 fois plus faible qu'en fusion directe à 50/50 et 20/80 ;
+  - pas de recul à 80/20 (rapport médian ≤ 1,0) ;
+  - morceaux de cou (seuil de 4) au plus égaux à ceux de la fusion directe, à 0,1 près.
+
+Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
