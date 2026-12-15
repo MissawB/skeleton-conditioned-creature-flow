@@ -1507,3 +1507,25 @@ Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
 **Contrôle :** un test vérifie que `chimera_field` sans tête nette rend exactement la fusion directe, et qu'avec tête nette elle rend exactement la composition mesurée sur Kaggle au §35. La suite complète passe (519 tests, 2 ignorés). Rien n'a été relancé sur Kaggle.
 
 **Reste ouvert :** le raccord du cou à 20/80 sur trois enfants (§35).
+
+## 37. Le cou à 20/80 : pas de déchirure due au détachement (2026-12-15, sur CPU)
+
+**La question :** au §35, le détachement fait passer les morceaux de cou de 1,29 à 1,57 à 20/80, à cause de trois enfants. `scripts/neck_lumps.py` (nouveau) découpe la tête et sa bande de cou en morceaux. Pour chaque morceau, il donne sa part des points, son écart au morceau principal en espacements, et les os de l'enfant les plus proches. La bande de cou est mesurée sur deux squelettes : celui de l'enfant, et celui sur lequel la surface est extraite. On sépare ainsi un effet de la mesure d'une vraie déchirure.
+
+**Les deux enfants de a7752c05 (8fd5b28b, 3b80b35d) :** la tête de a7752c05 seul est déjà en deux morceaux (78 % / 22 %, écart de 9 espacements, têtes enregistrées par le noyau v23). L'enfant à 20/80 reproduit cette tête, et le collage donne la même chose. La fusion directe la soudait en un seul morceau parce qu'elle la brouillait. Ce n'est pas un défaut de raccord.
+
+**e969eddb × 8d965d3b**, résolution 256 sur CPU, encodeur sans affinage comme sur Kaggle :
+
+| Poids | Fusion directe | Avec détachement |
+|---|---|---|
+| 80/20 | 2 : tête ; cou sur l'os 9 (3 %, écart 19) | 2 : tête ; cou sur l'os 9 (6 %, écart 7) |
+| 50/50 | 2 : tête ; bout d'os de tête 90-91 (3 %, écart 7) | 1 |
+| 20/80 | 2 : tête ; cou sur l'os 9 (16 %, écart 6,7) | 3 : tête ; cou sur l'os 9 (15 %, écart 6,7) ; os de tête 13-15 (5 %, écart 4,4) |
+
+(Morceaux de la tête avec sa bande de cou. Le CPU en compte 3 là où le noyau v23 en comptait 4. Les deux squelettes de mesure donnent les mêmes morceaux à 0,02 près.)
+
+- **Pour ce couple, le détachement ne retire aucun os.** Le parent dominant, 8d965d3b, a toutes les articulations de la zone de tête. L'écart vient seulement de son squelette de tête et de la lecture de son champ seul.
+- **Le morceau de cou sur l'os 9 existe déjà en fusion directe,** à tous les poids. L'os 9, celui auquel la tête est attachée, est une articulation porteuse pour 8d965d3b : ce parent n'a pas d'articulation à cet endroit. Cette déchirure entre la tête et le cou est un défaut de la fusion elle-même, antérieur au détachement.
+- **Le seul morceau ajouté est un appendice fin de la tête du parent** (os 13 à 15, 5 % des points). Dans 8d965d3b seul, deux appendices de 5 et 6 % tiennent déjà à 3,3 espacements du reste. Dans la chimère, l'un d'eux s'écarte à 4,4 espacements, juste au-delà du seuil de 4. C'est un détail mince de la tête du parent, compté à la limite du seuil, et non une tête détachée du cou.
+
+**Conclusion :** la hausse des morceaux de cou à 20/80 ne vient pas d'une déchirure causée par le détachement. Elle vient de têtes de parents déjà en plusieurs morceaux ou presque, et d'une déchirure du cou à l'os porteur que la fusion directe avait déjà. Le détachement reste le comportement par défaut (§36). La seule vraie piste est le cou à l'os de rattachement, quand le parent dominant n'y a pas d'articulation. Elle concerne la fusion en général, pas la tête.
