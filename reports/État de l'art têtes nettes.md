@@ -1529,3 +1529,32 @@ Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
 - **Le seul morceau ajouté est un appendice fin de la tête du parent** (os 13 à 15, 5 % des points). Dans 8d965d3b seul, deux appendices de 5 et 6 % tiennent déjà à 3,3 espacements du reste. Dans la chimère, l'un d'eux s'écarte à 4,4 espacements, juste au-delà du seuil de 4. C'est un détail mince de la tête du parent, compté à la limite du seuil, et non une tête détachée du cou.
 
 **Conclusion :** la hausse des morceaux de cou à 20/80 ne vient pas d'une déchirure causée par le détachement. Elle vient de têtes de parents déjà en plusieurs morceaux ou presque, et d'une déchirure du cou à l'os porteur que la fusion directe avait déjà. Le détachement reste le comportement par défaut (§36). La seule vraie piste est le cou à l'os de rattachement, quand le parent dominant n'y a pas d'articulation. Elle concerne la fusion en général, pas la tête.
+
+## 38. La « déchirure du cou » à l'os de rattachement était un effet du masque de mesure (2026-12-15, sur CPU)
+
+**La question du §37 :** le morceau de cou sur l'os 9 de e969eddb × 8d965d3b est-il une vraie déchirure de la fusion ? Le noyau v23 compte 2 morceaux de cou même au poids pur 0/100. Pourtant, le même parent 8d965d3b, fusionné avec fa41b2d8, n'en compte qu'un seul. Même chose pour 99d60a4b : 2 morceaux avec 0d5858a8, 1 avec bf56efa4.
+
+**Contrôle 1, poids pur.** Surfaces tirées du champ, résolution 256, encodeur sans affinage.
+- La surface de l'enfant à 0/100 est exactement celle de 8d965d3b : aucun point du parent n'est à plus de 0,02 de l'enfant, dans les deux unions.
+- Sous le masque de cou de l'union avec e969eddb, la surface de 8d965d3b seul se coupe pourtant en 3 morceaux (94 %, et deux bouts de 3 % à 20 espacements, sur les os 2, 22, 23 et 36). Sous le masque de l'union avec fa41b2d8, elle reste en 1 morceau.
+- Le compte dépend donc du squelette d'union qui définit le masque, et non de la surface : la bande de cou de 0,05 attrape des bouts du corps proches de la tête.
+
+**Contrôle 2, poids mixtes.** On tire les points de la bande étroite (0,05), puis on les relie à travers la surface d'une bande plus large (0,15), avec le même lien de 4 espacements.
+
+| Poids | Méthode | Morceaux, bande étroite | Composantes, à travers la bande large |
+|---|---|---|---|
+| 80/20 | directe | 2 | 1 |
+| 80/20 | détachement | 2 | 1 |
+| 20/80 | directe | 2 | 1 |
+| 20/80 | détachement | 3 | 1 |
+| 0/100 | directe | 2 | 2 |
+| 0/100 | détachement | 2 | 2 |
+
+- **Aux poids mixtes, tous les morceaux de cou se rejoignent par la surface juste en dehors de la bande.** La bande étroite tranche le cou en lamelles, et la surface elle-même n'est pas déchirée. Cela vaut aussi pour l'appendice de la tête compté au §37.
+- **À 0/100, les 2 composantes restent séparées dans la bande large,** mais la surface est celle du parent seul (contrôle 1). Le deuxième morceau est un bout du corps du parent que le masque attrape.
+
+**Conclusion :** il n'y a pas de déchirure du cou à l'os de rattachement dans ce couple, ni en fusion directe ni avec le détachement. Le §37 l'attribuait à tort à la fusion. La mesure `neck_pieces` (§26, seuil revu au §33) compte trop :
+- elle découpe en morceaux une bande étroite dont les morceaux se rejoignent juste à côté ;
+- son masque attrape des bouts du corps qui dépendent du squelette d'union.
+
+Elle ne peut pas trancher sur le raccord. Une mesure plus juste compterait les morceaux de la bande étroite selon leur liaison à travers une bande plus large, en écartant ce qui n'est relié qu'au corps.
