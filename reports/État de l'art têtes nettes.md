@@ -1558,3 +1558,84 @@ Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
 - son masque attrape des bouts du corps qui dépendent du squelette d'union.
 
 Elle ne peut pas trancher sur le raccord. Une mesure plus juste compterait les morceaux de la bande étroite selon leur liaison à travers une bande plus large, en écartant ce qui n'est relié qu'au corps.
+
+## 39. Nouvel état de l'art : où le modèle mériterait d'être amélioré maintenant (2026-12-15)
+
+**Pourquoi le refaire :** depuis le §32, deux de ses pistes sont faites.
+- **Piste 1, finir la passe visage :** elle est faite. Avec le détachement des os de tête de l'autre parent, la tête de chimère est 3,8 à 4 fois plus proche du parent dominant aux poids mixtes (§35). C'est désormais le comportement par défaut de la fusion (§36).
+- **Piste 2, mesurer les « îles » des surfaces :** elle est faite, et a montré que les grumeaux venaient de la mesure (§33). Les morceaux de cou aussi étaient un artefact (§37, §38).
+
+Le paysage a donc changé : les têtes de chimère sont nettes, et les faiblesses qui restent sont d'un autre ordre.
+
+**Méthode :** comme au §32, articles lus à travers leurs résumés et pages de projet, sans en reprendre les chiffres. Rien n'est lancé.
+
+### 39.1 Ce qui confirme les choix du projet
+
+- **Muses** (Lu et al., CVPR 2026) compose des créatures fantastiques sans entraînement. Il conçoit d'abord un squelette, puis assemble les parties dans un espace latent structuré (celui de TRELLIS) guidé par ce squelette, et décode le tout. C'est, à l'échelle d'un générateur du commerce, la démarche de ce projet : le squelette comme base de la composition, et la fusion faite dans les latents des parties. Ses échecs viennent des deux briques extérieures (le générateur 3D et l'outil d'extraction de squelette). Ce projet les maîtrise toutes les deux, puisque ses squelettes sont donnés et ses champs appris par os.
+- **AniGen** (avril 2026) et **Rigel3D** (Chatzis, Loizou et Kalogerakis, mai 2026) génèrent ensemble la forme et le squelette, avec des latents couplés de surface et de squelette. Rigel3D note que le détail de surface est à l'extérieur, et le squelette, épars, à l'intérieur. Ils confirment que lier la forme au squelette est la direction du domaine, ce que fait `BoneFieldAE` avec ses champs par os et ses ancres.
+- **CharacterMixer** reste, à ma connaissance, la seule référence sur l'interpolation de personnages qui tient compte du squelette. Je n'ai pas trouvé de suite en 2025-2026. Sa limite déclarée (des squelettes très différents) est celle que le §31 a rencontrée sur la tête et que le détachement contourne.
+
+### 39.2 Faiblesse A : la tête de chimère est celle d'un parent, pas un mélange
+
+**Ce qu'on a mesuré :** avec le détachement, la tête suit le parent dominant. La corrélation entre la part de tête et le poids baisse de 0,922 à 0,888 (§35), et c'est voulu. Mais une chimère à 50/50 a la tête de l'un ou de l'autre, jamais une tête intermédiaire.
+
+**Ce que fait la littérature :**
+- **Chirpy3D** (2025) apprend un espace latent continu par partie (pour des oiseaux) : on y mélange et recombine les parties de plusieurs espèces, et on peut s'y déplacer de façon continue.
+- **SALAD** et **SPAGHETTI** (§32) mélangent des parties puis rendent la forme cohérente par une passe de raffinement.
+- **Muses** compose dans l'espace latent structuré, guidé par le squelette.
+
+**Ce que ça suggère :** si le projet veut des têtes intermédiaires, la voie est un mélange dans les latents d'ancre de la tête, suivi d'un raffinement, et non dans les champs : la moyenne des champs donne les têtes floues des §26 à §31. C'est une nouvelle méthode de fusion des têtes. La règle de l'utilisateur (§10 du rapport de fusion) l'interdisait tant qu'aucun modèle ne dessinait de têtes nettes. Les chimères en dessinent désormais (§35), mais la décision revient à l'utilisateur. Si une tête d'un seul parent suffit, il n'y a rien à faire.
+
+### 39.3 Faiblesse B : on ne sait pas encore si les têtes de chimère sont reconnaissables
+
+**Ce qu'on a mesuré :** une Chamfer au parent dominant (§35) et des morceaux (§33, §38). La reconnaissance au plus proche voisin parmi les vraies têtes, qui jugeait les générateurs (§11 à §23, 87 % pour l'encodeur), n'a jamais été appliquée aux chimères.
+
+**Ce que fait la littérature :** les travaux de composition (Muses, DreamBeast, Chirpy3D) jugent la fidélité de chaque partie à sa source, pas seulement la géométrie d'ensemble.
+
+**Ce que ça suggère :** appliquer aux têtes du noyau v23 (déjà enregistrées dans `heads_heads.npz`) la reconnaissance au plus proche voisin. Une tête de chimère à 80/20 ou 20/80 devrait être reconnue comme celle du parent dominant. Sans entraînement, sur CPU.
+
+### 39.4 Faiblesse C : le générateur de latents ne tire que des têtes plausibles (inchangée depuis le §32.2)
+
+Rien de neuf ne la change. Les pistes du §32.2 restent valables : récupérer une tête dans la bibliothèque puis l'encoder (sans entraînement), ou une cascade positions puis latents, comme SALAD, TRELLIS et, en 2026, les générateurs en deux étapes comme Rigel3D. Elle ne concerne que les créatures générées, pas les chimères de deux parents réels.
+
+### 39.5 Faiblesse D : la correspondance entre squelettes est une règle sur l'union
+
+**Ce qu'on a mesuré :** la zone de tête et le masque du cou dépendent du squelette d'union. Le même parent à poids pur se mesurait différemment selon l'autre parent (§38).
+
+**Ce que fait la littérature :**
+- **PALUM** (janvier 2026, reciblage de mouvement) classe les écarts de topologie entre squelettes en trois cas : isomorphe, homéomorphe, non homéomorphe. Il traite chacun par attention croisée.
+- **Motion2Motion** (2025) transfère entre topologies différentes, même entre espèces, à partir de quelques correspondances d'articulations, données à la main ou trouvées automatiquement.
+
+**Ce que ça suggère :** classer chaque couple selon ces trois cas, sur la tête et le cou, et regarder si les couples non homéomorphes sont ceux où la fusion se comporte mal. C'est une mesure sur CPU, sans entraînement. Elle dirait si une correspondance apprise ou fixée à la main vaut d'être faite.
+
+### 39.6 Faiblesse E : les parties minces (inchangée depuis le §32.4)
+
+Les têtes encodées restent un peu minces (§23). Les travaux récents sur l'échantillonnage (un échantillonneur guidé par une probabilité, 2025, ou guidé par une TSDF) vont dans le sens du §32 : tirer plus de requêtes près des surfaces fines. Cela demande un nouvel entraînement des champs, et rien dans les mesures des chimères n'en fait une priorité.
+
+### 39.7 Classement (avis du rédacteur)
+
+| Rang | Piste | Faiblesse | Coût | Entraînement |
+|---|---|---|---|---|
+| 1 | Finir la mesure du cou (en cours) et remesurer les chimères | Mesures | CPU, puis une remesure sur Kaggle si le nombre de couples l'exige | Non |
+| 2 | Reconnaissance des têtes de chimère du noyau v23 | B | CPU | Non |
+| 3 | Classer les couples par topologie de tête et de cou (isomorphe, homéomorphe, non homéomorphe) | D | CPU | Non |
+| 4 | Tête retrouvée dans la bibliothèque puis encodée, pour les créatures générées | C | CPU, puis environ 1 h de Kaggle | Non |
+| 5 | Mélange des latents d'ancre de tête, puis raffinement | A | 3 à 7 h de Kaggle | Oui, et décision de l'utilisateur |
+| 6 | Cascade positions → latents pour le générateur de tête | C | 3 à 7 h de Kaggle | Oui |
+| 7 | Échantillonnage renforcé près des surfaces fines | E | Un nouvel entraînement des champs | Oui |
+
+**Mon avis :** les têtes de chimère sont nettes, et la fusion n'a plus de défaut mesuré. Les trois premières pistes servent à le vérifier sous d'autres angles, sur CPU. Le prochain vrai choix revient à l'utilisateur. Soit le projet veut des têtes intermédiaires dans les chimères (piste 5), et il faut lever la règle du §10. Soit il veut des têtes nouvelles pour des créatures générées (pistes 4 et 6). Les deux sont des chantiers de modèle, les autres non.
+
+### Sources du §39
+
+- [Muses: Designing, Composing, Generating Nonexistent Fantasy 3D Creatures without Training (arXiv 2601.03256, CVPR 2026)](https://arxiv.org/abs/2601.03256)
+- [AniGen: Unified S³ Fields for Animatable 3D Asset Generation (arXiv 2604.08746)](https://arxiv.org/abs/2604.08746)
+- [Rigel3D: Rig-aware Latents for Animation-Ready 3D Asset Generation (arXiv 2605.13129)](https://arxiv.org/abs/2605.13129)
+- [CharacterMixer: Rig-Aware Interpolation of 3D Characters (arXiv 2402.15580)](https://arxiv.org/abs/2402.15580)
+- [Chirpy3D: Continuous Part Latents for Creative 3D Bird Generation (arXiv 2501.04144)](https://arxiv.org/abs/2501.04144)
+- [DreamBeast: Distilling 3D Fantastical Animals with Part-Aware Knowledge Transfer (arXiv 2409.08271)](https://arxiv.org/abs/2409.08271)
+- [SALAD: Part-Level Latent Diffusion (arXiv 2303.12236)](https://arxiv.org/abs/2303.12236)
+- [PALUM: Part-based Attention Learning for Unified Motion Retargeting (arXiv 2601.07272)](https://arxiv.org/abs/2601.07272)
+- [Motion2Motion: Cross-topology Motion Transfer with Sparse Correspondence (arXiv 2508.13139)](https://arxiv.org/abs/2508.13139)
+- [Probability-guided Sampler for neural implicit surfaces (arXiv 2506.08619)](https://arxiv.org/abs/2506.08619)
+- [TSDF-Sampling (arXiv 2311.17878)](https://arxiv.org/abs/2311.17878)
