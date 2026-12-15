@@ -1495,3 +1495,15 @@ Rien n'est envoyé sur Kaggle sans l'accord de l'utilisateur.
 - **Le collage, remesuré au nouveau seuil, n'est plus rejeté :** 1,21 morceau de cou, comme le détachement. Il reste plus proche du parent dominant, mais par construction, puisqu'il recopie ses points. Il produit un nuage de points et non un champ, donc il ne remplace pas le détachement dans la chaîne qui extrait les surfaces.
 
 **Conclusion :** le blocage des têtes nettes chez les chimères est levé par le détachement des os de tête de l'autre parent, sans entraînement ni nouvelle donnée. Il reste deux choses à faire : en faire le comportement par défaut de la fusion, et regarder le raccord du cou des trois enfants à 20/80.
+
+## 36. Le détachement devient le comportement par défaut de la fusion (2026-12-15, sur CPU)
+
+**Ce qui change :**
+- `pipeline/face_pass.chimera_field(logit_fns, child, union, skeletons)` fait toute la fusion en un appel. Elle donne la fonction de logit de la chimère et l'enfant sur le squelette duquel extraire la surface. Par défaut, la tête est celle du seul parent dominant : squelette de ce parent, os de tête qu'il n'a pas détachés, passe visage sur le champ (§35). `sharp_head=False` rend la fusion directe d'avant, et un enfant sans tête ou dont la tête est la racine garde aussi la fusion directe.
+- `dominant_parent` passe de `scripts/head_plates.py` à `pipeline/face_pass.py`. `head_plates` l'importe toujours sous le même nom.
+- `scripts/field_blend_plates.py`, la planche de référence de la fusion des champs, l'utilise par défaut. `--plain-blend` rend l'ancien comportement.
+- `scripts/head_plates.py` ne change pas : sa méthode « direct » reste le témoin sans détachement.
+
+**Contrôle :** un test vérifie que `chimera_field` sans tête nette rend exactement la fusion directe, et qu'avec tête nette elle rend exactement la composition mesurée sur Kaggle au §35. La suite complète passe (519 tests, 2 ignorés). Rien n'a été relancé sur Kaggle.
+
+**Reste ouvert :** le raccord du cou à 20/80 sur trois enfants (§35).

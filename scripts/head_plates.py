@@ -133,10 +133,7 @@ def neck_pieces(cloud: np.ndarray, child, head: np.ndarray) -> int:
     return pieces(_subsample(pts, PIECE_POINTS)) if len(pts) >= 10 else 0
 
 
-def dominant_parent(child, head: np.ndarray) -> int:
-    """The parent weighing most in the part of the child's first head joint (the first one on a tie)."""
-    top = int(np.flatnonzero(head)[0])
-    return int(np.argmax(np.asarray(child.weights[child.part[top]], np.float64)))
+from pipeline.face_pass import dominant_parent    # noqa: E402  (kept importable from here)
 
 
 def anchor_set(field, skel, union, i: int, head: np.ndarray) -> dict:

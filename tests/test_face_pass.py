@@ -181,3 +181,33 @@ def test_detach_other_head_drops_the_bones_the_dominant_parent_lacks():
     bone, _ = _nearest_bone(q, torch.from_numpy(cut.joints).float(), torch.from_numpy(cut.parents).long())
     assert not lacking[bone.numpy()].any()
     assert np.array_equal(detach_other_head(child, u, head, 1).parents, child.parents)   # the eared parent holds all
+
+
+def test_chimera_field_is_the_detached_face_pass_by_default_and_the_blend_on_request():
+    import numpy as np
+    import torch
+    from data.axl.chimera_n import fuse_n, union_skeleton
+    from pipeline.face_pass import (chimera_field, detach_other_head, dominant_parent, face_logit,
+                                    own_head_skeleton)
+    from pipeline.field_blend import blended_logit
+    from pipeline.head_measure import head_segment, head_zone
+    from tests.test_chimera import dog
+    from tests.test_chimera_n import _dog_with
+    ears = _dog_with([3, 3], np.array([[0.75, 0.65, 0.08], [0.75, 0.65, -0.08]]))
+    skels = [dog(), ears]
+    u = union_skeleton(skels)
+    fns = [lambda p: p[:, 0] - 0.1, lambda p: 0.5 - p[:, 1]]
+    q = torch.from_numpy(np.random.default_rng(0).uniform(-1, 1, size=(800, 3))).float()
+    child = fuse_n(skels, (0.8, 0.2), seed=0, union=u)
+    plain, same = chimera_field(fns, child, u, skels, sharp_head=False)
+    assert same is child and torch.allclose(plain(q), blended_logit(fns, q, child, u))
+    sharp, kid = chimera_field(fns, child, u, skels)
+    head = head_zone(u, skels)
+    i = dominant_parent(child, head)
+    assert i == 0
+    expected = detach_other_head(own_head_skeleton(child, u, head, i, head_segment(u, head)), u, head, i)
+    assert np.array_equal(kid.parents, expected.parents) and np.allclose(kid.joints, expected.joints)
+    assert (kid.parents[head & (u.role[0] == 0)] == -1).all()
+    ref = face_logit(fns, expected, u, head, i, lambda x: blended_logit(fns, x, expected, u))
+    assert torch.allclose(sharp(q), ref(q))
+    assert not torch.allclose(sharp(q), plain(q))

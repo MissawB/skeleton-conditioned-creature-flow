@@ -142,3 +142,33 @@ def detach_other_head(child, union, head, dominant: int):
     other = np.asarray(head, bool) & (np.asarray(union.role[dominant]) == 0)
     parents = np.where(other, -1, np.asarray(child.parents)).astype(np.asarray(child.parents).dtype)
     return dataclasses.replace(child, parents=parents)
+
+
+def dominant_parent(child, head) -> int:
+    """The parent weighing most in the part of the child's first head joint (the first one on a tie)."""
+    import numpy as np
+    top = int(np.flatnonzero(head)[0])
+    return int(np.argmax(np.asarray(child.weights[child.part[top]], np.float64)))
+
+
+def chimera_field(logit_fns: list, child, union, skeletons: list, sharp_head: bool = True) -> tuple:
+    """
+    (logit function of the chimera, child whose rig to extract its surface on): the direct blend of the parents'
+    fields (pipeline.field_blend.blended_logit), with by default the head of the dominant parent alone (report on sharp
+    heads, §35): its head joints stand where its own do (own_head_skeleton), the head joints it lacks lose their bone
+    (detach_other_head), and queries on its head bones read its field alone (face_logit). A child whose head is the
+    root, or with no head, keeps the direct blend; so does sharp_head=False.
+    """
+    from pipeline.field_blend import blended_logit
+    from pipeline.head_measure import head_segment, head_zone
+    plain = lambda q: blended_logit(logit_fns, q, child, union)
+    if not sharp_head:
+        return plain, child
+    head = head_zone(union, skeletons)
+    segment = head_segment(union, head) if head.any() else None
+    if segment is None:
+        return plain, child
+    i = dominant_parent(child, head)
+    kid = detach_other_head(own_head_skeleton(child, union, head, i, segment), union, head, i)
+    kid_blend = lambda q: blended_logit(logit_fns, q, kid, union)
+    return face_logit(logit_fns, kid, union, head, i, kid_blend), kid
