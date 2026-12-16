@@ -1731,3 +1731,45 @@ On croise avec la Chamfer au parent dominant du noyau v23, moyennée sur 80/20, 
 **Pourquoi :** le détachement prend la tête d'un seul parent (§34 à §36). Il n'a donc pas à faire correspondre les os de tête des deux parents. L'écart de topologie, qui gêne un reciblage os par os comme celui de PALUM, ne gêne pas cette fusion. La fusion directe, qui mélange les têtes, est mauvaise dans toutes les classes.
 
 **Conclusion :** une correspondance de squelettes apprise ou faite à la main ne vaut pas d'être faite pour les têtes de chimère. La faiblesse D du §39.5 n'en est pas une pour la tête. Le masque de mesure qui dépendait de l'union (§38) est corrigé au §40. Les trois pistes sur CPU du §39.7 sont faites, sauf la remesure du cou en cours. Les suivantes sont des chantiers de modèle (pistes 4 à 7), et le choix entre une tête intermédiaire (piste 5) et des têtes pour les créatures générées (pistes 4 et 6) revient à l'utilisateur.
+
+## 43. Remesure sur Kaggle des 70 enfants avec la mesure du cou du §40 (2026-12-16, noyau v24)
+
+**Le noyau :** même commande que le noyau v23 (§35), avec le code de 7e6a820. Il contient la mesure du cou du §40 et une clé de tête par couple, ce qui garde les 14 couples dans `heads_heads.npz` (§41). Le paquet faisait 25 085 371 octets, et la taille a été vérifiée en ligne. Le noyau a tourné environ 2 h de GPU. Les résultats sont dans `build/kaggle_e13/out/out/detached/`.
+
+**Reproductibilité :** les Chamfer aux parents sont identiques à celles du noyau v23 à 10⁻⁴ près, pour les 210 têtes. Seule la mesure du cou a changé.
+
+**Morceaux de cou, moyenne sur les 14 enfants, ancienne mesure (v23) → nouvelle (v24) :**
+
+| Méthode | 100/0 | 80/20 | 50/50 | 20/80 | 0/100 |
+|---|---|---|---|---|---|
+| Fusion directe | 1,00 → 1,00 | 1,14 → 1,00 | 1,43 → 1,14 | 1,29 → 1,07 | 1,29 → 1,29 |
+| **Détachement** | 1,00 → 1,00 | 1,07 → 1,00 | 1,14 → 1,14 | 1,57 → 1,21 | 1,29 → 1,14 |
+| Collage | 1,00 → 1,00 | 1,00 → 1,07 | 1,36 → 1,29 | 1,43 → 1,21 | 1,29 → 1,14 |
+
+Il reste 21 cas sur 210 à plus d'un morceau. Ils se rangent en trois groupes :
+- **18 cas où le cou ne compte pas plus de morceaux que la tête seule.** Le morceau en trop est dans la tête, pas au raccord. Ce sont :
+  - les enfants de a7752c05 (10 cas), dont le parent a déjà une tête en deux morceaux (§37) ;
+  - cf18d3a5 × 054774fa à 50/50 (3 cas), avec ses fines annexes (§40) ;
+  - cinq cas isolés à 2 ou 3 morceaux de tête : d3ea521c, 6c762edf et 6e6920f4 × 7e39271d en collage, 6e6920f4 × 7e39271d en fusion directe à 20/80, et bf56efa4 × 99d60a4b en fusion directe à 0/100.
+- **2 cas où le cou ajoute un morceau à une tête entière, sur 8fd5b28b × 149af3d8 :** avec le détachement à 20/80, et en fusion directe à 0/100. Ce dernier est un poids pur, où la surface est celle du parent seul : c'est donc encore la mesure, ou le cou propre de 149af3d8, et non la fusion.
+- **1 cas en collage, 59c5baa2 × 4d4e06ae à 80/20.** Le collage n'est pas la méthode par défaut.
+
+**Différence entre CPU et GPU :** bf56efa4 × 99d60a4b en fusion directe à 0/100 donne 1 morceau sur CPU (§40), mais 2 morceaux de tête et 2 de cou sur Kaggle. La surface extraite à la résolution 256 n'est pas tout à fait la même sur les deux machines. Un morceau fin juste au-delà du lien de 4 espacements peut donc basculer d'un côté ou de l'autre.
+
+**Reconnaissance des têtes (§41) sur les 14 couples, aux poids mélangés :**
+
+| Méthode | Reconnues |
+|---|---|
+| Fusion directe | 34/42 (81 %) |
+| **Détachement** | **39/42 (93 %)** |
+| Collage | 37/42 (88 %) |
+
+- **Les 12 couples du §41 donnent les mêmes résultats.** Les deux couples retrouvés ajoutent un échec du détachement : 6e6920f4 × 2957e37e à 20/80, au rang 7.
+- **Cet échec vient de la mesure.** Au poids pur 0/100, où la surface est celle de 2957e37e, la tête de l'enfant n'est reconnue qu'au rang 4, pour les trois méthodes. La zone de tête de l'enfant (2 703 points) déborde celle que l'union attribue au parent (1 754 points), et la Chamfer au parent vaut 0,05 au lieu de 0,02 environ. La faute est à la zone de tête vue du côté de ce parent, pas à la fusion.
+
+**Conclusion :** avec la nouvelle mesure, le raccord entre la tête et le cou n'a plus de défaut propre à la fusion dans le détachement par défaut. Les morceaux qui restent sont dans la tête :
+- une tête de parent déjà en deux morceaux ;
+- de fines annexes à 50/50 ;
+- des bouts minces qui basculent d'une machine à l'autre.
+
+C'est la faiblesse E (§39.6), des parties minces, qui demanderait un nouvel entraînement des champs. La piste 1 du §39.7 est faite. Les pistes sur CPU sont épuisées. La suite est un chantier de modèle à choisir par l'utilisateur : têtes intermédiaires (piste 5) ou têtes pour les créatures générées (pistes 4 et 6).
