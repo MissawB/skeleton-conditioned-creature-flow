@@ -1649,22 +1649,27 @@ Les têtes encodées restent un peu minces (§23). Les travaux récents sur l'é
 
 **Tests :** deux nouveaux tests sur un cylindre en guise de cou. Une tête coupée de son cou compte 2 morceaux, une tête entière 1. Une boule d'un autre os posée près de la tête ne compte pas.
 
-**Remesure sur 4 couples,** surfaces tirées du champ à la résolution 256, encodeur sans affinage. Ce sont les couples où l'ancienne mesure comptait trop (e969eddb × 8d965d3b, 0d5858a8 × 99d60a4b) et leurs témoins (bf56efa4 × 99d60a4b, cf18d3a5 × 054774fa). Environ 10 minutes par cas sur CPU. À la rédaction, 13 cas sur 40 sont faits.
+**Remesure sur 4 couples,** surfaces tirées du champ à la résolution 256, encodeur sans affinage. Ce sont les couples où l'ancienne mesure comptait trop (e969eddb × 8d965d3b, 0d5858a8 × 99d60a4b) et leurs témoins (bf56efa4 × 99d60a4b, cf18d3a5 × 054774fa). Cela fait 40 cas, à environ 10 minutes par cas sur CPU. Le tableau donne le nombre de morceaux, ancienne mesure → nouvelle.
 
-| Couple | Poids | Directe, ancienne | Directe, nouvelle | Détachement, ancienne | Détachement, nouvelle |
-|---|---|---|---|---|---|
-| e969eddb × 8d965d3b | 100/0 | 1 | 1 | 1 | 1 |
-| e969eddb × 8d965d3b | 80/20 | 2 | 1 | 2 | 1 |
-| e969eddb × 8d965d3b | 50/50 | 2 | 1 | 1 | 1 |
-| e969eddb × 8d965d3b | 20/80 | 2 | 1 | 3 | 1 |
-| e969eddb × 8d965d3b | 0/100 | 2 | 1 | 2 | 1 |
-| 0d5858a8 × 99d60a4b | 100/0 | 1 | 1 | 1 | 1 |
-| 0d5858a8 × 99d60a4b | 80/20 | 1 | 1 | | |
+| Couple | Méthode | 100/0 | 80/20 | 50/50 | 20/80 | 0/100 |
+|---|---|---|---|---|---|---|
+| e969eddb × 8d965d3b | directe | 1 → 1 | 2 → 1 | 2 → 1 | 2 → 1 | 2 → 1 |
+| e969eddb × 8d965d3b | détachement | 1 → 1 | 2 → 1 | 1 → 1 | 3 → 1 | 2 → 1 |
+| 0d5858a8 × 99d60a4b | directe | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 | 2 → 1 |
+| 0d5858a8 × 99d60a4b | détachement | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 | 2 → 1 |
+| bf56efa4 × 99d60a4b | les deux | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 |
+| cf18d3a5 × 054774fa | les deux | 1 → 1 | 1 → 1 | **3 → 3** | 1 → 1 | 1 → 1 |
 
-- **Sur e969eddb × 8d965d3b, la nouvelle mesure compte 1 morceau partout,** contre 2 ou 3 pour l'ancienne. Cela vaut aussi à 0/100, où la surface est celle du parent seul (§38, contrôle 1). Le second morceau du §38 était donc un bout de corps attrapé par le masque, et la nouvelle mesure l'écarte bien.
-- **Sur les cas propres, les deux mesures sont d'accord.**
+- **Les 9 cas où l'ancienne mesure comptait trop tombent à 1 morceau.** Cela vaut aussi aux poids purs 0/100 des deux couples du §38, où la surface est celle du parent seul. Les morceaux en trop étaient des bouts de corps attrapés par le masque, et la nouvelle mesure les écarte.
+- **Sur les cas propres, les deux mesures sont d'accord.** C'est le cas des 10 cas du témoin bf56efa4 et de 8 cas sur 10 de cf18d3a5.
+- **cf18d3a5 × 054774fa à 50/50 compte 3 morceaux avec les deux mesures, et c'est un vrai défaut, mais de la tête et non du cou.**
+  - Le noyau v23 comptait déjà 3 morceaux pour la tête seule, sans le cou, pour les trois méthodes. Les deux parents ont pourtant une tête en un seul morceau.
+  - Le corps principal fait 94 % des points.
+  - Les deux autres morceaux, de 4 % et 2 %, sont sur des os de tête à 4 à 8 espacements du corps principal, à peine au-delà du lien de 4 espacements. Le premier est sur les os 54 et 56, des os d'annexe de cf18d3a5 qui n'ont pas de nom dans son squelette. Le second est surtout sur l'os 67.
+  - Avec le détachement, la tête reprend la plus grande part de cf18d3a5, mais seulement à 76 % à 50/50, contre 85 % à 80/20. Ces fines annexes s'amincissent jusqu'à se détacher.
+  - C'est le seul échec de reconnaissance du détachement à 50/50 (§41). C'est la faiblesse E, des parties minces (§39.6), au poids où le parent dominant n'est choisi que par l'ordre.
 
-**Ce qui reste :** finir les 27 autres cas, puis remesurer les 70 enfants du noyau v23 avec la nouvelle mesure, ce qui demande une passe sur Kaggle et l'accord de l'utilisateur. Le classement du §39.7 ne change pas : la piste 1 avance.
+**Ce qui reste :** remesurer les 70 enfants du noyau v23 avec la nouvelle mesure, ce qui demande une passe sur Kaggle et l'accord de l'utilisateur. À 50/50, le détachement ne prend pas toute la tête du parent dominant (76 % ici). Si on veut une tête entière à ce poids, c'est une question de la passe visage, et non de la mesure.
 
 ## 41. Les têtes de chimère sont reconnues comme celles du parent dominant (2026-12-16, sur CPU)
 
