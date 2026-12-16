@@ -1689,6 +1689,6 @@ Les têtes encodées restent un peu minces (§23). Les travaux récents sur l'é
   - cf18d3a5 à 50/50, au seuil exact où le parent dominant n'est fixé que par l'ordre ;
   - 3b80b35d à 20/80, dont le parent a7752c05 a déjà une tête en deux morceaux (§37).
 - **Les échecs de la fusion directe sont loin :** le parent dominant arrive au rang 4 à 15. Une seule fois, la tête ressemble davantage à l'autre parent. Les autres fois, elle ressemble à une tête étrangère : c'est la tête floue des §26 à §31.
-- Sans les 60 leurres, les chiffres sont les mêmes à un enfant près sur 0/100. Les leurres ne font donc pas d'erreur de plus.
+- Sans les 60 leurres, avec les seules 20 têtes de parents, les chiffres sont identiques : aucune erreur ne vient des leurres.
 
 **Conclusion :** la faiblesse B du §39.3 est levée pour les chimères à deux parents réels. Leurs têtes nettes sont aussi des têtes reconnaissables, celle du parent dominant. Il reste la faiblesse A (une tête intermédiaire, décision de l'utilisateur) et la faiblesse C (les créatures générées). Le classement du §39.7 avance d'un rang : la prochaine piste sur CPU est la 3, classer les couples par topologie de tête et de cou.
