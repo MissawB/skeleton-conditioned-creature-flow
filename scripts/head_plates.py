@@ -315,6 +315,10 @@ def main():
     parser.add_argument("--face-cut", default="child", help="cuts of --face-pass, comma separated: child (the parent's "
                         "points in the child's head zone, after the move) or parent (its own head zone, before the move)")
     parser.add_argument("--anchor-variants", default="base", help="comma separated names of VARIANTS measured with --anchors")
+    parser.add_argument("--anchor-reencode", action="store_true", help="with --anchors, also measures each anchor child "
+                        "read back by the fields encoder on the child's rig (pipeline.field_blend.reprojected_logit): the "
+                        "encoder only knows real surfaces, which may bring mixed anchor latents back to ones the decoder knows")
+    parser.add_argument("--weights", default=None, help="weights of the first parent, comma separated (default: the plates')")
     parser.add_argument("--out", required=True, help="prefix of the .png and .json outputs")
     args = parser.parse_args()
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
@@ -382,6 +386,7 @@ def main():
         return fields[uuid]
 
     plate, measures, saved = [], [], {}
+    plate_weights = [float(x) for x in args.weights.split(",")] if args.weights else PLATE_WEIGHTS
     for uuids in couples:
         key = "-".join(u[:8] for u in uuids)       # npz keys: two couples may share a first parent (report §41)
         skeletons = [skeleton_of(ds, index[u]) for u in uuids]
@@ -400,6 +405,7 @@ def main():
         regen_rows = {t0: [("", None) for _ in uuids] for t0 in starts}
         head_rows = {hs: [("", None) for _ in uuids] for hs in head_settings}
         variants = args.anchor_variants.split(",") if args.anchors else []
+        variants = variants + [f"{v} reencoded" for v in variants] if args.anchor_reencode else variants
         anchor_rows = {v: [("", None) for _ in uuids] for v in variants}
         face_rows = {fb: [("", None) for _ in uuids] for fb in face_bands}
         field_rows = {name: [("", None) for _ in uuids] for name in ("face field", "face field own", "face field detached")}
@@ -409,7 +415,7 @@ def main():
             head_masks = [parent_head_joints(union, i, head, s.parents) for i, s in enumerate(skeletons)]
         base = {"uuids": list(uuids), "head_paired": bool(paired), "parent_pieces": [pieces(_subsample(ph, PIECE_POINTS)) for ph in parent_heads],
                 "parent_head_points": [int(len(ph)) for ph in parent_heads]}
-        for w in [(x, 1 - x) for x in PLATE_WEIGHTS]:
+        for w in [(x, 1 - x) for x in plate_weights]:
             child = fuse_n(skeletons, w, seed=0, union=union)
             fn = lambda q, child=child: blended_logit([f[0] for f in parent_fields], q.to(_device), child, union)
             with torch.no_grad():
@@ -442,18 +448,39 @@ def main():
                     saved[f"{key}_{label.replace(' / ', '-')}_face_{cut}{fb:g}"] = pts
                 measures.append(dict(base, weights=list(w), method=f"face pass {cut} {fb:g}", dominant=i, **(found or {"missing": True})))
                 print(uuids[0][:8], label, f"face pass {cut} {fb:g}", found, flush=True)
-            for v in variants:
+            for v in (v for v in variants if not v.endswith(" reencoded")):
                 head_fn = anchor_logit(model, anchor_sets, child, union, head, segment, fn, parent_fields, head_masks, VARIANTS[v])
                 with torch.no_grad():
                     mixed = field_surface(head_fn, torch.from_numpy(child.joints.astype(np.float32)),
                                           torch.from_numpy(child.parents.astype(np.int64)), args.resolution,
                                           num_points=args.points, rng=np.random.default_rng(0), chunk=chunk)
                 found, pts = head_row(mixed, child, union, head, segment, parent_heads, None)
+                if found:
+                    found["neck_pieces"] = neck_pieces(mixed, child, head)
                 anchor_rows[v].append((f"{label} {v}", pts))
                 if pts is not None:
                     saved[f"{key}_{label.replace(' / ', '-')}_anchors_{v}"] = pts
                 measures.append(dict(base, weights=list(w), method=f"anchors {v}", **(found or {"missing": True})))
                 print(uuids[0][:8], label, "anchors", v, found, flush=True)
+                if args.anchor_reencode:
+                    from pipeline.field_blend import reprojected_logit
+                    read = None
+                    if mixed is not None:
+                        cj = torch.from_numpy(child.joints.astype(np.float32))
+                        cp = torch.from_numpy(child.parents.astype(np.int64))
+                        with torch.no_grad():
+                            back = reprojected_logit(model, torch.from_numpy(np.asarray(mixed, np.float32)).to(_device),
+                                                     cj.to(_device), cp.to(_device))
+                            read = field_surface(back, cj, cp, args.resolution, num_points=args.points,
+                                                 rng=np.random.default_rng(0), chunk=chunk)
+                    found, pts = head_row(read, child, union, head, segment, parent_heads, None)
+                    if found:
+                        found["neck_pieces"] = neck_pieces(read, child, head)
+                    anchor_rows[f"{v} reencoded"].append((f"{label} {v} reencoded", pts))
+                    if pts is not None:
+                        saved[f"{key}_{label.replace(' / ', '-')}_anchors_{v}_reencoded"] = pts
+                    measures.append(dict(base, weights=list(w), method=f"anchors {v} reencoded", **(found or {"missing": True})))
+                    print(uuids[0][:8], label, "anchors", v, "reencoded", found, flush=True)
             if args.face_field:
                 from pipeline.face_pass import detach_other_head, face_logit, own_head_skeleton
                 i = dominant_parent(child, head)
