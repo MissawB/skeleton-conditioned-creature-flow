@@ -85,6 +85,8 @@ def head_couples(known: list, groups: dict, hand: list, extra: int = 0, excluded
 SHARE_POINTS = 4096          # head points kept for the Chamfer distances
 PIECE_POINTS = 1024          # head points the lumps are counted on: the count must not depend on how dense a cloud is
 NECK_MEASURE = 0.05          # neck band (data units) joined to the head when its lumps are counted with the neck
+NECK_CONTEXT = 0.15          # band (data units) of the neck counted with the head, through which the surface may join their lumps
+CONTEXT_POINTS = 4096        # points of that band the lumps are joined on
 
 
 def _subsample(points: np.ndarray, n: int, seed: int = 0) -> np.ndarray:
@@ -127,10 +129,43 @@ def head_row(child_cloud, child, union, head, segment, parent_heads, parent_fns)
 
 
 def neck_pieces(cloud: np.ndarray, child, head: np.ndarray) -> int:
-    """Lumps of the head with the neck points closer than NECK_MEASURE to it: a head torn from its neck counts apart."""
-    from pipeline.head_measure import head_mask, pieces
-    pts = cloud[head_mask(cloud, child.joints, child.parents, head, neck_band=NECK_MEASURE)]
-    return pieces(_subsample(pts, PIECE_POINTS)) if len(pts) >= 10 else 0
+    """
+    Lumps of the head with its neck, a head torn from its neck counting apart (report on sharp heads, §40). The neck is
+    the points of the bone the head hangs from closer than NECK_CONTEXT to the head: points of other bones near the head
+    (a jaw against a leg) are the body, not the neck, and which ones the old band caught depended on the union rig.
+    Two lumps are one when the surface joins them within NECK_CONTEXT of the head, whatever its bones: a narrow band
+    sliced a whole neck into strips.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    from pipeline.field_blend import _nearest_bone
+    from pipeline.head_measure import LINK, MIN_PIECE
+    head = np.asarray(head, bool)
+    if not head.any() or len(cloud) < 10:
+        return 0
+    bone = _nearest_bone(torch.as_tensor(cloud, dtype=torch.float32), torch.as_tensor(child.joints, dtype=torch.float32),
+                         torch.as_tensor(child.parents, dtype=torch.long))[0].numpy()
+    on_head = head[bone]
+    if not on_head.any():
+        return 0
+    distance = np.full(len(cloud), np.inf)
+    distance[~on_head] = cKDTree(cloud[on_head]).query(cloud[~on_head], distance_upper_bound=NECK_CONTEXT)[0]
+    distance[on_head] = 0.0
+    attach = int(child.parents[int(np.flatnonzero(head)[0])])
+    counted = on_head | ((bone == attach) & (distance < NECK_CONTEXT)) if attach >= 0 else on_head
+    context = np.flatnonzero(distance < NECK_CONTEXT)
+    context = _subsample(context, CONTEXT_POINTS)
+    pts, mine = cloud[context], counted[context]
+    if mine.sum() < 10:
+        return int(mine.sum() > 0)
+    tree = cKDTree(pts)
+    spacing = max(float(np.median(tree.query(pts, k=2)[0][:, 1])), 1e-9)
+    pairs = tree.query_pairs(LINK * spacing, output_type="ndarray")
+    labels = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(pts),) * 2),
+                                  directed=False)[1]
+    sizes = np.bincount(labels[mine])
+    return int((sizes >= MIN_PIECE * mine.sum()).sum())
 
 
 from pipeline.face_pass import dominant_parent    # noqa: E402  (kept importable from here)

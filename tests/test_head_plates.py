@@ -76,6 +76,41 @@ def test_neck_pieces_join_the_neck_to_the_head():
     assert neck_pieces(cloud[:0], d, head_joints(union_skeleton([d]))) == 0
 
 
+def _cylinder(start, end, n, seed, radius=0.1):
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    x = rng.uniform(start, end, n)
+    a = rng.uniform(0, 2 * np.pi, n)
+    return np.stack([x, radius * np.cos(a), radius * np.sin(a)], axis=1)
+
+
+def _neck_rig():
+    import numpy as np
+    from types import SimpleNamespace
+    rig = SimpleNamespace(joints=np.array([[0.0, 0, 0], [1.0, 0, 0], [1.6, 0, 0], [1.3, -0.3, 0]]),
+                          parents=np.array([-1, 0, 1, 1]))
+    return rig, np.array([False, False, True, False])          # head: the bone 1 -> 2; neck: 0 -> 1; a leg 1 -> 3
+
+
+def test_neck_pieces_count_a_head_torn_from_its_neck_apart():
+    import numpy as np
+    from scripts.head_plates import neck_pieces
+    rig, head = _neck_rig()
+    whole = _cylinder(0.0, 1.6, 40000, 0)
+    assert neck_pieces(whole, rig, head) == 1
+    torn = whole[(whole[:, 0] < 0.96) | (whole[:, 0] > 1.04)]
+    assert neck_pieces(torn, rig, head) == 2
+
+
+def test_neck_pieces_leave_out_a_body_part_near_the_head():
+    import numpy as np
+    from scripts.head_plates import neck_pieces
+    rig, head = _neck_rig()
+    d = np.random.default_rng(1).normal(size=(3000, 3))
+    ball = np.array([1.3, -0.2, 0.0]) + 0.03 * d / np.linalg.norm(d, axis=1, keepdims=True)   # on the leg, apart
+    assert neck_pieces(np.concatenate([_cylinder(0.0, 1.6, 40000, 0), ball]), rig, head) == 1
+
+
 def test_face_pass_coverage_of_a_parent_alone_is_whole():
     from data.axl.chimera_n import union_skeleton
     from pipeline.head_measure import head_segment, head_zone

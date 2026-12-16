@@ -1639,3 +1639,29 @@ Les têtes encodées restent un peu minces (§23). Les travaux récents sur l'é
 - [Motion2Motion: Cross-topology Motion Transfer with Sparse Correspondence (arXiv 2508.13139)](https://arxiv.org/abs/2508.13139)
 - [Probability-guided Sampler for neural implicit surfaces (arXiv 2506.08619)](https://arxiv.org/abs/2506.08619)
 - [TSDF-Sampling (arXiv 2311.17878)](https://arxiv.org/abs/2311.17878)
+
+## 40. Une mesure du cou corrigée (2026-12-16, sur CPU)
+
+**Ce qui change :** `neck_pieces` (`scripts/head_plates.py`) suit la conclusion du §38.
+- **Le cou est l'os de rattachement seul.** On compte les points des os de tête, plus ceux de l'os dont la tête dépend, à moins de 0,15 de la tête. Les points d'autres os proches de la tête (une mâchoire contre une patte) sont le corps, pas le cou : l'ancienne bande les attrapait selon le squelette d'union.
+- **Deux morceaux n'en font qu'un si la surface les relie près de la tête.** Le lien (4 espacements médians) se fait à travers tous les points à moins de 0,15 de la tête, quels que soient leurs os, et non plus dans une bande étroite de 0,05 qui tranchait le cou en lamelles.
+- Le seuil d'un morceau (2 % des points comptés) ne change pas.
+
+**Tests :** deux nouveaux tests sur un cylindre en guise de cou. Une tête coupée de son cou compte 2 morceaux, une tête entière 1. Une boule d'un autre os posée près de la tête ne compte pas.
+
+**Remesure sur 4 couples,** surfaces tirées du champ à la résolution 256, encodeur sans affinage. Ce sont les couples où l'ancienne mesure comptait trop (e969eddb × 8d965d3b, 0d5858a8 × 99d60a4b) et leurs témoins (bf56efa4 × 99d60a4b, cf18d3a5 × 054774fa). Environ 10 minutes par cas sur CPU. À la rédaction, 13 cas sur 40 sont faits.
+
+| Couple | Poids | Directe, ancienne | Directe, nouvelle | Détachement, ancienne | Détachement, nouvelle |
+|---|---|---|---|---|---|
+| e969eddb × 8d965d3b | 100/0 | 1 | 1 | 1 | 1 |
+| e969eddb × 8d965d3b | 80/20 | 2 | 1 | 2 | 1 |
+| e969eddb × 8d965d3b | 50/50 | 2 | 1 | 1 | 1 |
+| e969eddb × 8d965d3b | 20/80 | 2 | 1 | 3 | 1 |
+| e969eddb × 8d965d3b | 0/100 | 2 | 1 | 2 | 1 |
+| 0d5858a8 × 99d60a4b | 100/0 | 1 | 1 | 1 | 1 |
+| 0d5858a8 × 99d60a4b | 80/20 | 1 | 1 | | |
+
+- **Sur e969eddb × 8d965d3b, la nouvelle mesure compte 1 morceau partout,** contre 2 ou 3 pour l'ancienne. Cela vaut aussi à 0/100, où la surface est celle du parent seul (§38, contrôle 1). Le second morceau du §38 était donc un bout de corps attrapé par le masque, et la nouvelle mesure l'écarte bien.
+- **Sur les cas propres, les deux mesures sont d'accord.**
+
+**Ce qui reste :** finir les 27 autres cas, puis remesurer les 70 enfants du noyau v23 avec la nouvelle mesure, ce qui demande une passe sur Kaggle et l'accord de l'utilisateur. Le classement du §39.7 ne change pas : la piste 1 avance.
