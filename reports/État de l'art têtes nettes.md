@@ -1665,3 +1665,30 @@ Les têtes encodées restent un peu minces (§23). Les travaux récents sur l'é
 - **Sur les cas propres, les deux mesures sont d'accord.**
 
 **Ce qui reste :** finir les 27 autres cas, puis remesurer les 70 enfants du noyau v23 avec la nouvelle mesure, ce qui demande une passe sur Kaggle et l'accord de l'utilisateur. Le classement du §39.7 ne change pas : la piste 1 avance.
+
+## 41. Les têtes de chimère sont reconnues comme celles du parent dominant (2026-12-16, sur CPU)
+
+**La question (piste 2 du §39.7) :** au-delà de la Chamfer du §35, une tête de chimère est-elle reconnaissable ? Le critère est celui des §11 à §23 : la tête la plus proche, au sens de la Chamfer symétrique, doit être celle de la bonne créature. Ici, la bonne créature est le parent dominant.
+
+**Méthode :** `scripts/chimera_head_recognition.py`, sans entraînement.
+- Les têtes viennent du noyau v23 (`build/kaggle_e12/out/out/detached/heads_heads.npz`). Chaque tête est centrée et réduite à 1 024 points.
+- **Bibliothèque :** les 20 têtes de parents du noyau, plus les 60 têtes réelles d'entraînement (`train_heads_8192.npz`, §11) comme leurres. Cela fait 80 têtes, soit un hasard à environ 1 %. Une tête de parent présent dans plusieurs couples est prise dans le dernier couple où il apparaît.
+- **Couples :** 12 sur 14. Le noyau enregistre les têtes sous les 8 premiers caractères du premier parent. Les couples 8fd5b28b × 149af3d8 et 6e6920f4 × 2957e37e ont donc été écrasés par un autre couple au même premier parent. Il faudra une clé par couple dans `head_plates.py` si on refait ce noyau.
+- **Parent dominant :** celui qui a le poids le plus fort, le premier à 50/50, comme `dominant_parent`.
+
+**Résultat (part des têtes reconnues comme celle du parent dominant, 12 enfants par case) :**
+
+| Méthode | 100/0 | 80/20 | 50/50 | 20/80 | 0/100 | Poids mélangés |
+|---|---|---|---|---|---|---|
+| Fusion directe | 100 % | 100 % | 75 % | 75 % | 100 % | 83 % |
+| **Détachement (par défaut, §36)** | 100 % | 100 % | 92 % | 92 % | 100 % | **94 %** |
+| Collage de la tête | 92 % | 100 % | 92 % | 83 % | 100 % | 92 % |
+
+- **Le détachement rend une tête reconnaissable dans 94 % des cas aux poids mélangés,** contre 83 % pour la fusion directe. C'est au niveau de l'encodeur sur des créatures jamais vues (87 %, §23), alors que la bibliothèque contient 80 têtes.
+- **Les deux échecs du détachement sont au rang 2 :**
+  - cf18d3a5 à 50/50, au seuil exact où le parent dominant n'est fixé que par l'ordre ;
+  - 3b80b35d à 20/80, dont le parent a7752c05 a déjà une tête en deux morceaux (§37).
+- **Les échecs de la fusion directe sont loin :** le parent dominant arrive au rang 4 à 15. Une seule fois, la tête ressemble davantage à l'autre parent. Les autres fois, elle ressemble à une tête étrangère : c'est la tête floue des §26 à §31.
+- Sans les 60 leurres, les chiffres sont les mêmes à un enfant près sur 0/100. Les leurres ne font donc pas d'erreur de plus.
+
+**Conclusion :** la faiblesse B du §39.3 est levée pour les chimères à deux parents réels. Leurs têtes nettes sont aussi des têtes reconnaissables, celle du parent dominant. Il reste la faiblesse A (une tête intermédiaire, décision de l'utilisateur) et la faiblesse C (les créatures générées). Le classement du §39.7 avance d'un rang : la prochaine piste sur CPU est la 3, classer les couples par topologie de tête et de cou.
