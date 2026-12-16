@@ -27,7 +27,10 @@ def ch(a, b):
 
 couples = {}
 for m in meas:
-    couples[m["uuids"][0][:8]] = m["uuids"]  # the npz keeps the last couple of a shared first parent
+    key = "-".join(u[:8] for u in m["uuids"])
+    if f"{key}_parent0" not in z.files:       # runs before §41 keyed a couple by its first parent only: the npz keeps
+        key = m["uuids"][0][:8]               # the last couple of a shared first parent
+    couples[key] = m["uuids"]
 library, owner = [], []
 for key, uu in couples.items():
     for i in (0, 1):

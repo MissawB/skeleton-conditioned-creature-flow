@@ -383,6 +383,7 @@ def main():
 
     plate, measures, saved = [], [], {}
     for uuids in couples:
+        key = "-".join(u[:8] for u in uuids)       # npz keys: two couples may share a first parent (report §41)
         skeletons = [skeleton_of(ds, index[u]) for u in uuids]
         union = union_skeleton(skeletons)
         head = head_zone(union, skeletons)
@@ -395,7 +396,7 @@ def main():
         parent_heads = [head_points(f[1], s.joints, s.parents, parent_head_joints(union, i, head, s.parents))
                         for i, (f, s) in enumerate(zip(parent_fields, skeletons))]
         row = [(f"parent {u[:8]}", ph) for u, ph in zip(uuids, parent_heads)]
-        saved.update({f"{uuids[0][:8]}_parent{i}": ph for i, ph in enumerate(parent_heads)})
+        saved.update({f"{key}_parent{i}": ph for i, ph in enumerate(parent_heads)})
         regen_rows = {t0: [("", None) for _ in uuids] for t0 in starts}
         head_rows = {hs: [("", None) for _ in uuids] for hs in head_settings}
         variants = args.anchor_variants.split(",") if args.anchors else []
@@ -419,7 +420,7 @@ def main():
             found, pts = head_row(cloud, child, union, head, segment, parent_heads, [f[0] for f in parent_fields])
             row.append((label, pts))
             if pts is not None:
-                saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_direct"] = pts
+                saved[f"{key}_{label.replace(' / ', '-')}_direct"] = pts
             if found:
                 found["neck_pieces"] = neck_pieces(cloud, child, head)
             measures.append(dict(base, weights=list(w), method="direct", **(found or {"missing": True})))
@@ -438,7 +439,7 @@ def main():
                     found["neck_pieces"] = neck_pieces(pasted, child, head)
                 face_rows[(cut, fb)].append((f"{label} face {cut} {fb:g}", pts))
                 if pts is not None:
-                    saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_face_{cut}{fb:g}"] = pts
+                    saved[f"{key}_{label.replace(' / ', '-')}_face_{cut}{fb:g}"] = pts
                 measures.append(dict(base, weights=list(w), method=f"face pass {cut} {fb:g}", dominant=i, **(found or {"missing": True})))
                 print(uuids[0][:8], label, f"face pass {cut} {fb:g}", found, flush=True)
             for v in variants:
@@ -450,7 +451,7 @@ def main():
                 found, pts = head_row(mixed, child, union, head, segment, parent_heads, None)
                 anchor_rows[v].append((f"{label} {v}", pts))
                 if pts is not None:
-                    saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_anchors_{v}"] = pts
+                    saved[f"{key}_{label.replace(' / ', '-')}_anchors_{v}"] = pts
                 measures.append(dict(base, weights=list(w), method=f"anchors {v}", **(found or {"missing": True})))
                 print(uuids[0][:8], label, "anchors", v, found, flush=True)
             if args.face_field:
@@ -473,7 +474,7 @@ def main():
                         found["neck_pieces"] = neck_pieces(faced, kid, head)
                     field_rows[name].append((f"{label} {name}", pts))
                     if pts is not None:
-                        saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_{name.replace(' ', '_')}"] = pts
+                        saved[f"{key}_{label.replace(' / ', '-')}_{name.replace(' ', '_')}"] = pts
                     measures.append(dict(base, weights=list(w), method=name, dominant=i, **(found or {"missing": True})))
                     print(uuids[0][:8], label, name, found, flush=True)
             for t0 in starts:
@@ -486,7 +487,7 @@ def main():
                 found, pts = head_row(regen, child, union, head, segment, parent_heads, None)
                 regen_rows[t0].append((f"{label} t0 {t0:g}", pts))
                 if pts is not None:
-                    saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_sdedit{t0:g}"] = pts
+                    saved[f"{key}_{label.replace(' / ', '-')}_sdedit{t0:g}"] = pts
                 measures.append(dict(base, weights=list(w), method=f"sdedit {t0:g}", **(found or {"missing": True})))
                 print(uuids[0][:8], label, f"t0 {t0:g}", found, flush=True)
             if head_settings:
@@ -500,7 +501,7 @@ def main():
                 found, pts = head_row(regen, child, union, head, segment, parent_heads, None)
                 head_rows[(t0, b)].append((f"{label} head t0 {t0:g} band {b:g}", pts))
                 if pts is not None:
-                    saved[f"{uuids[0][:8]}_{label.replace(' / ', '-')}_sdeditHead{t0:g}b{b:g}"] = pts
+                    saved[f"{key}_{label.replace(' / ', '-')}_sdeditHead{t0:g}b{b:g}"] = pts
                 measures.append(dict(base, weights=list(w), method=f"sdedit-head {t0:g} band {b:g}", body_moved=moved,
                                      **(found or {"missing": True})))
                 print(uuids[0][:8], label, f"head t0 {t0:g} band {b:g}", found, f"body moved {moved}", flush=True)
