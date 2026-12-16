@@ -1692,3 +1692,37 @@ Les têtes encodées restent un peu minces (§23). Les travaux récents sur l'é
 - Sans les 60 leurres, avec les seules 20 têtes de parents, les chiffres sont identiques : aucune erreur ne vient des leurres.
 
 **Conclusion :** la faiblesse B du §39.3 est levée pour les chimères à deux parents réels. Leurs têtes nettes sont aussi des têtes reconnaissables, celle du parent dominant. Il reste la faiblesse A (une tête intermédiaire, décision de l'utilisateur) et la faiblesse C (les créatures générées). Le classement du §39.7 avance d'un rang : la prochaine piste sur CPU est la 3, classer les couples par topologie de tête et de cou.
+
+## 42. La topologie de la tête et du cou ne prédit pas la qualité de la fusion (2026-12-16, sur CPU)
+
+**La question (piste 3 du §39.7) :** comme PALUM, on classe chaque couple selon l'écart entre les squelettes de tête et de cou de ses deux parents.
+- **Isomorphe :** même arbre.
+- **Homéomorphe :** même arbre une fois fusionnées les chaînes d'os à un seul enfant (un cou plus long, un museau en plus d'os).
+- **Non homéomorphe :** une branche de plus ou de moins (cornes, oreilles, mâchoire).
+
+On regarde ensuite si les couples non homéomorphes sont ceux où la fusion se comporte mal.
+
+**Méthode :** `scripts/head_topology.py`, sur les squelettes des 14 couples du noyau v23.
+- L'arbre de tête et de cou d'un parent part de la tête propre du parent (`own_head_top`), sous-arbre compris. On y ajoute la chaîne d'os à un seul enfant au-dessus, jusqu'au premier os qui porte autre chose (les épaules).
+- On fait deux passes : avec les os d'annexe (appendices), puis sans eux (`--no-annex`).
+
+On croise avec la Chamfer au parent dominant du noyau v23, moyennée sur 80/20, 50/50 et 20/80, et avec la reconnaissance du §41.
+
+**Résultat :**
+- **Avec les annexes, les 14 couples sont non homéomorphes.** Les têtes vont de 1 à 45 os, et aucun couple n'a deux arbres de même forme.
+- **Sans les annexes,** il y a 2 couples isomorphes (8fd5b28b × 149af3d8, 59c5baa2 × 4d4e06ae), 2 homéomorphes (les deux enfants de a7752c05) et 10 non homéomorphes.
+
+| Classe (sans annexes) | Couples | Chamfer, détachement | Chamfer, fusion directe |
+|---|---|---|---|
+| Isomorphe | 2 | 0,025 et 0,032 | 0,085 et 0,092 |
+| Homéomorphe | 2 | 0,022 et 0,020 | 0,110 et 0,077 |
+| Non homéomorphe | 10 | de 0,010 à 0,064, médiane 0,030 | de 0,035 à 0,274 |
+
+- **La classe ne sépare pas les couples.** Les couples de même forme ne fusionnent ni mieux ni moins bien que les autres, avec ou sans détachement.
+- **Un écart continu ne fait pas mieux.** On a essayé l'écart du nombre d'os de tête entre les parents (valeur absolue du logarithme de leur rapport). Sa corrélation de rang avec la Chamfer est de -0,09 à -0,19 (p > 0,5), dans les deux passes et pour les deux méthodes.
+- **Les échecs de reconnaissance du §41 sont dans les deux classes.** cf18d3a5 est non homéomorphe, 3b80b35d est homéomorphe sans annexes.
+- **Limites :** 14 couples, un seul noyau. Les deux couples écrasés dans les têtes enregistrées (§41) ont leur Chamfer, mais pas leur propre reconnaissance.
+
+**Pourquoi :** le détachement prend la tête d'un seul parent (§34 à §36). Il n'a donc pas à faire correspondre les os de tête des deux parents. L'écart de topologie, qui gêne un reciblage os par os comme celui de PALUM, ne gêne pas cette fusion. La fusion directe, qui mélange les têtes, est mauvaise dans toutes les classes.
+
+**Conclusion :** une correspondance de squelettes apprise ou faite à la main ne vaut pas d'être faite pour les têtes de chimère. La faiblesse D du §39.5 n'en est pas une pour la tête. Le masque de mesure qui dépendait de l'union (§38) est corrigé au §40. Les trois pistes sur CPU du §39.7 sont faites, sauf la remesure du cou en cours. Les suivantes sont des chantiers de modèle (pistes 4 à 7), et le choix entre une tête intermédiaire (piste 5) et des têtes pour les créatures générées (pistes 4 et 6) revient à l'utilisateur.
