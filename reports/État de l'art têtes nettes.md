@@ -1773,3 +1773,28 @@ Il reste 21 cas sur 210 à plus d'un morceau. Ils se rangent en trois groupes :
 - des bouts minces qui basculent d'une machine à l'autre.
 
 C'est la faiblesse E (§39.6), des parties minces, qui demanderait un nouvel entraînement des champs. La piste 1 du §39.7 est faite. Les pistes sur CPU sont épuisées. La suite est un chantier de modèle à choisir par l'utilisateur : têtes intermédiaires (piste 5) ou têtes pour les créatures générées (pistes 4 et 6).
+
+## 44. Têtes intermédiaires par mélange des latents d'ancre, sans entraînement (2026-12-17, GPU du PC)
+
+**But (piste 5 du §39.7) :** donner aux chimères une tête qui tienne des deux parents, au lieu de la tête du parent dominant que copie le détachement. La règle du §10 est levée pour cette piste par l'utilisateur.
+
+**Méthode :** le mélange des latents d'ancre de novembre (`pipeline/head_blend`, variante `base`), avec le modèle trial 15. Une étape de nettoyage sans entraînement est ajoutée : la tête mélangée est décodée, puis relue par l'encodeur des champs (`reprojected_logit`) et décodée de nouveau. Options `--anchors --anchor-reencode --weights` de `scripts/head_plates.py` (commit 09dda4a). Calcul sur la RTX 4060 du PC, sans Kaggle : 15 min pour le pilote (2 couples à 50/50), environ 3 h 30 pour les 14 couples à 80/20, 50/50 et 20/80. Résultats dans `build/local_anchors/` (`all.json`, `all_heads.npz`, et `mid_5050.png` pour la vue des 8 couples ci-dessous).
+
+**Résultats sur les 14 couples (42 enfants par méthode) :**
+
+| Méthode | Part du 1er parent 80/20 · 50/50 · 20/80 | Rapport des Chamfer à 50/50 | Tête d'un morceau | Cou moyen |
+|---|---|---|---|---|
+| Fusion directe | 0,81 · 0,64 · 0,36 | 2,1 | 37/42 | 1,07 |
+| Ancres | 0,73 · 0,58 · 0,40 | 1,8 | 37/42 | 1,07 |
+| **Ancres relues** | 0,72 · 0,58 · 0,40 | **1,7** | **40/42** | **1,00** |
+| Détachement (défaut) | 0,91 · 0,87 · 0,12 | 8,5 | 34/42 | 1,12 |
+
+Le rapport des Chamfer est la plus grande des deux distances aux parents divisée par la plus petite : 1 pour une tête à mi-chemin, grand pour une copie d'un parent.
+
+- **Les ancres relues sont la seule méthode qui donne des têtes intermédiaires sans les casser.** À 50/50, 10 têtes sur 14 sont entre les deux parents (rapport sous 2), contre 7 en fusion directe et 0 avec le détachement. Le cou est d'un seul morceau dans les 42 enfants.
+- **La relecture par l'encodeur referme les déchirures sans changer la forme.** Elle fait passer les têtes d'un morceau de 37 à 40 sur 42 et les parts bougent de 0,01 au plus. Les deux têtes encore en deux morceaux sont à 50/50 : e969eddb × 8d965d3b et 6e6920f4 × 7e39271d.
+- **Le poids pèse moins sur la tête.** La corrélation entre poids et part du 1er parent tombe à 0,69, contre 0,75 en fusion directe et 0,83 avec le détachement. Les parts restent ramenées vers le milieu (0,72 à 80/20, 0,40 à 20/80).
+- **Ce que montrent les têtes à 50/50 :** une seule tête fermée qui reprend des traits des deux parents. Le bloc de fa41b2d8 porte la corne enroulée de 8d965d3b, devenue une bosse ronde. L'oreille pointue de d3ea521c est posée sur le volume arrondi de fdf7dd8a. La pointe fine de 4d4e06ae devient un moignon épais sur 59c5baa2. Le détachement, lui, recopie la tête du parent A dans les 8 couples regardés.
+- **Le défaut qui reste est l'effet ballon de novembre.** Les parties minces d'un parent (cornes, pointes, antennes) gonflent en bosses. C'est la faiblesse E (§39.6) : le décodeur des champs ne sait pas garder une partie mince quand le latent sort des têtes vues à l'entraînement. cf18d3a5 × 054774fa reste un amas de lobes, comme aux §40 et §43.
+
+**Conclusion :** les ancres relues par l'encodeur donnent, sans entraînement, des têtes intermédiaires d'un seul tenant, au cou propre, pour 10 couples sur 14 à 50/50. Elles peuvent devenir une option des chimères, le détachement restant le défaut pour qui veut la tête d'un parent. Un raffinement entraîné sur Kaggle ne réglerait pas l'effet ballon, qui vient du décodeur : il faudrait d'abord le nouvel entraînement des champs pour les parties minces (faiblesse E).
