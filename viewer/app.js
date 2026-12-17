@@ -11,6 +11,21 @@ let isPlaying = false;
 let flowT = 0.0;
 let morph = null; // { from: Float32Array, start: ms } while blending between specimens
 
+// Chapter II: chimeras
+let mode = "flow";
+let chimerasData = null;      // null until chimeras.json is loaded
+let chimeraLoading = null;
+let currentChimera = null;
+let chimeraIdx = -1;
+let chimeraCloud, chimeraBones, chimeraJoints;
+let weightB = 0.0;            // weight of parent B, 0..1
+let regen = 1.0;              // shown mix between the direct blend (0) and its regeneration (1)
+let regenTarget = 1.0;
+let sweeping = false;
+let sweepDir = 1;
+let chimeraMorph = null;      // { from: Float32Array, start: ms } between couples
+let viewCenter = new THREE.Vector3();
+
 const NOISE_COLOR = new THREE.Color(0x8da197);
 const BONE_COLOR = new THREE.Color(0xe9e3d2);
 const OCHRE = 0xd6a23e;
@@ -22,6 +37,19 @@ const PATH_EVERY = 2;   // draw a trail for one point in PATH_EVERY
 const PATH_SUBDIV = 4;  // trail segments per solver step
 const PATH_TAIL = 0.35; // trail length in flow time
 const DEFAULT_CAM_OFFSET = new THREE.Vector3(1.9, 0.9, 2.3);
+const PARENT_A = new THREE.Color(0x84b6c6);
+const PARENT_B = new THREE.Color(OCHRE);
+const SWEEP_SPEED = 0.16;   // weight per second
+const REGEN_SPEED = 2.5;    // blend <-> regeneration per second
+const CHIMERA_POINT_SIZE = 0.026;
+// Couple names come from the experiment scripts, in French
+const NAMES_EN = {
+  "chien": "dog", "oiseau": "bird", "éléphant": "elephant", "crocodile": "crocodile", "girafe": "giraffe",
+  "poisson": "fish", "rat": "rat", "abeille": "bee", "loup": "wolf", "fée ailée": "winged fairy",
+  "mouton": "sheep", "serpent de mer": "sea serpent",
+};
+const english = (name) => NAMES_EN[name] || name;
+const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = (id) => document.getElementById(id);
@@ -218,23 +246,59 @@ function setupUI() {
   });
 
   resetBtn.addEventListener("click", resetCamera);
+  $("reset-cam-btn-2").addEventListener("click", resetCamera);
+
+  document.querySelectorAll(".mode").forEach((b) => {
+    b.addEventListener("click", () => setMode(b.dataset.mode));
+  });
+
+  $("weight-slider").addEventListener("input", (e) => {
+    setSweeping(false);
+    setWeight(parseFloat(e.target.value));
+  });
+  $("sweep-btn").addEventListener("click", () => {
+    if (!sweeping) sweepDir = weightB >= 1 ? -1 : weightB <= 0 ? 1 : sweepDir;
+    setSweeping(!sweeping);
+  });
+  $("toggle-regen-btn").addEventListener("click", () => {
+    const on = $("toggle-regen-btn").getAttribute("aria-pressed") !== "true";
+    $("toggle-regen-btn").setAttribute("aria-pressed", String(on));
+    regenTarget = on ? 1 : 0;
+    if (reducedMotion) regen = regenTarget;
+    updateChimera();
+  });
+  $("toggle-bones-btn").addEventListener("click", () => {
+    const on = $("toggle-bones-btn").getAttribute("aria-pressed") !== "true";
+    $("toggle-bones-btn").setAttribute("aria-pressed", String(on));
+    if (chimeraBones) chimeraBones.visible = chimeraJoints.visible = on;
+  });
 
   window.addEventListener("keydown", (e) => {
     if (e.target.closest && e.target.closest("button, input")) {
       if (e.key === " " || e.key.startsWith("Arrow")) return;
     }
+    const chim = mode === "chimera";
     if (e.key === " ") {
       e.preventDefault();
-      playBtn.click();
+      (chim ? $("sweep-btn") : playBtn).click();
     } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-      setPlaying(false);
-      setFlowTime(flowT + (e.key === "ArrowRight" ? 0.05 : -0.05));
+      const d = e.key === "ArrowRight" ? 0.05 : -0.05;
+      if (chim) {
+        setSweeping(false);
+        setWeight(weightB + d);
+      } else {
+        setPlaying(false);
+        setFlowTime(flowT + d);
+      }
     } else if (e.key === "s") {
-      skelBtn.click();
-    } else if (e.key === "p") {
+      (chim ? $("toggle-bones-btn") : skelBtn).click();
+    } else if (e.key === "p" && !chim) {
       pathsBtn.click();
+    } else if (e.key === "r" && chim) {
+      $("toggle-regen-btn").click();
     } else if (/^[1-9]$/.test(e.key)) {
-      loadCreature(parseInt(e.key, 10) - 1);
+      const i = parseInt(e.key, 10) - 1;
+      chim ? loadChimera(i) : loadCreature(i);
     }
   });
 }
@@ -293,6 +357,10 @@ function loadData() {
         }
         c._meanSpeed = total / (first.length / 3);
       });
+      if (location.hash === "#chimeras") {
+        setMode("chimera");
+        return;
+      }
       buildSpecimenList();
       loadCreature(0);
       if (!reducedMotion) {
@@ -313,6 +381,20 @@ function loadData() {
 function buildSpecimenList() {
   const list = $("specimen-list");
   list.innerHTML = "";
+  if (mode === "chimera") {
+    (chimerasData || []).forEach((c, i) => {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.innerHTML = `<span class="label"></span><span class="key">${i + 1}</span>`;
+      const [a, b] = c.parents.map(english);
+      btn.querySelector(".label").textContent = `${capital(a)} × ${b}`;
+      btn.addEventListener("click", () => loadChimera(i));
+      li.appendChild(btn);
+      list.appendChild(li);
+    });
+    return;
+  }
   creaturesData.forEach((c, i) => {
     const li = document.createElement("li");
     const btn = document.createElement("button");
@@ -360,6 +442,7 @@ function loadCreature(idx) {
   buildTicks(traj.length - 1);
   $("point-count").textContent = traj[0].length;
   $("joint-count").textContent = currentCreature.joints.length;
+  $("facts-extra").textContent = "";
 
   // Rest the floor under the final shape and aim the camera at its centre
   const final = traj[traj.length - 1];
@@ -375,6 +458,7 @@ function loadCreature(idx) {
   currentCreature._center = new THREE.Vector3(
     (min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2
   );
+  viewCenter.copy(currentCreature._center);
   if (!camera.userData.placed) {
     resetCamera();
     camera.userData.placed = true;
@@ -387,11 +471,14 @@ function loadCreature(idx) {
 }
 
 function resetCamera() {
-  const c = currentCreature && currentCreature._center ? currentCreature._center : new THREE.Vector3();
+  const c = viewCenter;
   // Back off on portrait screens so the whole body fits the narrow frustum
   const fit = Math.max(1, 0.8 / camera.aspect);
-  controls.target.copy(c);
-  camera.position.copy(c).addScaledVector(DEFAULT_CAM_OFFSET, fit);
+  // On portrait screens the controls cover the bottom: aim lower so the body sits higher
+  const aim = c.clone();
+  aim.y -= 0.35 * (fit - 1);
+  controls.target.copy(aim);
+  camera.position.copy(aim).addScaledVector(DEFAULT_CAM_OFFSET, fit);
   const dist = DEFAULT_CAM_OFFSET.length() * fit;
   scene.fog.near = dist;
   scene.fog.far = dist * 2.4;
@@ -575,6 +662,304 @@ function updatePointCloud(tVal) {
 // Same attenuation as PointsMaterial: world size scaled by half the drawing-buffer height
 function updatePointScale() {
   if (pointCloud) pointCloud.material.uniforms.uScale.value = renderer.domElement.height / 2;
+  if (chimeraCloud) chimeraCloud.material.uniforms.uScale.value = renderer.domElement.height / 2;
+}
+
+// ---------------------------------------------------------------------------
+// Chapter II: chimeras. Each couple holds a few weights; every cloud is matched
+// point for point to its neighbours, so weights and the regeneration morph.
+
+const CHIMERA_VERTEX = /* glsl */ `
+  uniform float uSize;
+  uniform float uScale;
+  uniform float uFloorY;
+  uniform vec3 uColorA;
+  uniform vec3 uColorB;
+  attribute float aShare;
+  varying vec3 vColor;
+  #include <fog_pars_vertex>
+  void main() {
+    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mvPosition;
+    gl_PointSize = uSize * uScale / -mvPosition.z;
+    float shade = 0.7 + 0.3 * clamp((position.y - uFloorY) / 1.2, 0.0, 1.0);
+    // Shared ground (share near 0.5) bleaches towards bone, so the seams read
+    float mid = 1.0 - abs(aShare - 0.5) * 2.0;
+    vec3 c = mix(mix(uColorA, uColorB, smoothstep(0.0, 1.0, aShare)), vec3(0.91, 0.89, 0.82), 0.35 * mid);
+    vColor = c * shade;
+    #include <fog_vertex>
+  }
+`;
+
+function setMode(next) {
+  if (next === mode && (next === "flow" || chimerasData)) return;
+  mode = next;
+  document.querySelectorAll(".mode").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === mode)));
+  const chim = mode === "chimera";
+  $("flow-panel").hidden = chim;
+  $("blend-panel").hidden = !chim;
+  $("caption-flow").hidden = chim;
+  $("caption-chimera").hidden = !chim;
+  $("legend").hidden = !chim;
+  history.replaceState(null, "", chim ? "#chimeras" : location.pathname + location.search);
+  setPlaying(false);
+  setSweeping(false);
+  for (const o of [pointCloud, pathLines, skeletonGroup]) if (o) o.visible = !chim && (o !== pathLines || $("toggle-paths-btn").getAttribute("aria-pressed") === "true") && (o !== skeletonGroup || $("toggle-skeleton-btn").getAttribute("aria-pressed") === "true");
+  const bonesOn = $("toggle-bones-btn").getAttribute("aria-pressed") === "true";
+  if (chimeraCloud) chimeraCloud.visible = chim;
+  if (chimeraBones) chimeraBones.visible = chimeraJoints.visible = chim && bonesOn;
+
+  if (chim) {
+    loadChimeras().then(() => {
+      if (mode !== "chimera") return;
+      buildSpecimenList();
+      const i = Math.max(0, chimeraIdx);
+      chimeraIdx = -1;
+      loadChimera(i);
+      if (!reducedMotion) setSweeping(true);
+    });
+  } else {
+    buildSpecimenList();
+    const i = currentIdx;
+    currentIdx = -1;
+    if (creaturesData.length) {
+      loadCreature(Math.max(0, i));
+      resetCamera();
+    }
+  }
+}
+
+function loadChimeras() {
+  if (chimerasData) return Promise.resolve();
+  if (chimeraLoading) return chimeraLoading;
+  $("specimen-name").textContent = "Loading chimeras";
+  $("specimen-family").textContent = "";
+  chimeraLoading = fetch("data/chimeras.json")
+    .then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    })
+    .then((data) => {
+      chimerasData = data.chimeras;
+      chimerasData.forEach((c) => {
+        // Stages ordered by weight of B, each flattened once
+        c.stages.sort((x, y) => x.weight_a - y.weight_a).reverse();
+        c._b = c.stages.map((s) => 1 - s.weight_a);
+        c._blend = c.stages.map((s) => Float32Array.from(s.blend.flat()));
+        c._regen = c.stages.map((s) => Float32Array.from(s.regen.flat()));
+        c._blendShare = c.stages.map((s) => Float32Array.from(s.blend_share_b));
+        c._regenShare = c.stages.map((s) => Float32Array.from(s.regen_share_b));
+        c._joints = c.stages.map((s) => Float32Array.from(s.joints.flat()));
+        let top = 0;
+        c.stages.forEach((s) => s.blend.concat(s.regen).forEach((p) => { if (p[1] > top) top = p[1]; }));
+        c._center = new THREE.Vector3(0, top / 2, 0);
+      });
+      setStatus("");
+    })
+    .catch((err) => {
+      console.warn("Could not load chimeras.json:", err);
+      chimerasData = [];
+      $("specimen-name").textContent = "No chimeras";
+      setStatus("No chimeras found in <code>viewer/data/chimeras.json</code>. " +
+        "Run <code>python scripts/export_viewer_chimeras.py</code>, then reload this page.");
+    });
+  return chimeraLoading;
+}
+
+function loadChimera(idx) {
+  if (!chimerasData || !chimerasData[idx] || idx === chimeraIdx) return;
+  const n = chimerasData[idx].stages[0].blend.length;
+  if (chimeraCloud && currentChimera && !reducedMotion && chimeraCloud.geometry.attributes.position.count === n) {
+    chimeraMorph = { from: chimeraCloud.geometry.attributes.position.array.slice(), start: performance.now() };
+  }
+  chimeraIdx = idx;
+  currentChimera = chimerasData[idx];
+  const [a, b] = currentChimera.parents.map(english);
+  $("specimen-name").textContent = `${capital(a)} × ${b}`;
+  $("specimen-family").textContent = "Articulation-XL2.0, fused rig";
+  $("legend-a").textContent = capital(a);
+  $("legend-b").textContent = capital(b);
+  $("end-a").textContent = capital(a);
+  $("end-b").textContent = capital(b);
+  document.querySelectorAll("#specimen-list button").forEach((btn, i) => btn.setAttribute("aria-current", String(i === idx)));
+
+  const ticks = $("weight-ticks");
+  ticks.innerHTML = "";
+  currentChimera._b.forEach((wb) => {
+    const t = document.createElement("span");
+    t.style.left = `${wb * 100}%`;
+    t.classList.add("major");
+    ticks.appendChild(t);
+  });
+  const stage = currentChimera.stages[0];
+  $("point-count").textContent = n;
+  $("joint-count").textContent = stage.joint_parents.length;
+  $("facts-extra").textContent = `, ${currentChimera.stages.length} weights`;
+
+  floorGroup.position.set(0, -0.01, 0);
+  viewCenter.copy(currentChimera._center);
+  resetCamera();
+
+  buildChimeraObjects(n, stage.joint_parents.length);
+  setWeight(weightB);
+}
+
+function buildChimeraObjects(numPoints, numJoints) {
+  if (!chimeraCloud || chimeraCloud.geometry.attributes.position.count !== numPoints) {
+    if (chimeraCloud) {
+      scene.remove(chimeraCloud);
+      chimeraCloud.geometry.dispose();
+    }
+    const geo = new THREE.BufferGeometry();
+    const pos = new THREE.BufferAttribute(new Float32Array(numPoints * 3), 3);
+    pos.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute("position", pos);
+    const share = new THREE.BufferAttribute(new Float32Array(numPoints), 1);
+    share.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute("aShare", share);
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: CHIMERA_VERTEX,
+      fragmentShader: POINT_FRAGMENT,
+      fog: true,
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          uSize: { value: CHIMERA_POINT_SIZE },
+          uScale: { value: renderer.domElement.height / 2 },
+          uFloorY: { value: 0 },
+          uColorA: { value: PARENT_A },
+          uColorB: { value: PARENT_B },
+        },
+      ]),
+    });
+    chimeraCloud = new THREE.Points(geo, mat);
+    chimeraCloud.frustumCulled = false;
+    scene.add(chimeraCloud);
+  }
+
+  // Bones and joints are rebuilt per couple; their positions move with the weight
+  if (chimeraBones) {
+    scene.remove(chimeraBones, chimeraJoints);
+    chimeraBones.geometry.dispose();
+    chimeraJoints.geometry.dispose();
+  }
+  const parents = currentChimera.stages[0].joint_parents;
+  const numBones = parents.filter((p) => p >= 0).length;
+  const bgeo = new THREE.BufferGeometry();
+  bgeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(numBones * 6), 3).setUsage(THREE.DynamicDrawUsage));
+  bgeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(numBones * 6), 3).setUsage(THREE.DynamicDrawUsage));
+  chimeraBones = new THREE.LineSegments(bgeo, new THREE.LineBasicMaterial({
+    vertexColors: true, depthTest: false, transparent: true, opacity: 0.6,
+  }));
+  chimeraBones.renderOrder = 2;
+  chimeraBones.frustumCulled = false;
+  chimeraJoints = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.007, 8, 8),
+    new THREE.MeshBasicMaterial({ depthTest: false, transparent: true }),
+    numJoints
+  );
+  chimeraJoints.renderOrder = 2;
+  chimeraJoints.frustumCulled = false;
+  const on = mode === "chimera" && $("toggle-bones-btn").getAttribute("aria-pressed") === "true";
+  chimeraBones.visible = chimeraJoints.visible = on;
+  scene.add(chimeraBones, chimeraJoints);
+}
+
+function setSweeping(on) {
+  sweeping = on;
+  const btn = $("sweep-btn");
+  btn.classList.toggle("is-playing", on);
+  btn.setAttribute("aria-label", on ? "Pause sweep" : "Sweep weights");
+}
+
+function setWeight(wb) {
+  weightB = Math.min(1, Math.max(0, wb));
+  const slider = $("weight-slider");
+  slider.value = weightB;
+  $("weight-a").textContent = Math.round((1 - weightB) * 100);
+  $("weight-b").textContent = Math.round(weightB * 100);
+  updateChimera();
+}
+
+// The stage pair around weight wb and the position between them
+function stageAt(c, wb) {
+  const b = c._b;
+  let i = 0;
+  while (i < b.length - 2 && wb > b[i + 1]) i++;
+  const a = b[i + 1] > b[i] ? Math.min(1, Math.max(0, (wb - b[i]) / (b[i + 1] - b[i]))) : 0;
+  return [i, a];
+}
+
+const _m = new THREE.Matrix4();
+const _c = new THREE.Color();
+function updateChimera() {
+  const c = currentChimera;
+  if (!c || !chimeraCloud) return;
+  const [i, a] = stageAt(c, weightB);
+  const r = regen;
+  const B0 = c._blend[i], B1 = c._blend[i + 1], R0 = c._regen[i], R1 = c._regen[i + 1];
+  const S0 = c._blendShare[i], S1 = c._blendShare[i + 1], T0 = c._regenShare[i], T1 = c._regenShare[i + 1];
+
+  let m = 0;
+  if (chimeraMorph) {
+    const k = Math.min(1, (performance.now() - chimeraMorph.start) / MORPH_MS);
+    m = 1 - smoothstep01(k);
+    if (k >= 1) chimeraMorph = null;
+  }
+  const pos = chimeraCloud.geometry.attributes.position;
+  const out = pos.array;
+  const share = chimeraCloud.geometry.attributes.aShare.array;
+  for (let j = 0; j < out.length; j++) {
+    const blend = B0[j] + (B1[j] - B0[j]) * a;
+    const re = R0[j] + (R1[j] - R0[j]) * a;
+    const v = blend + (re - blend) * r;
+    out[j] = m > 0 ? v + (chimeraMorph.from[j] - v) * m : v;
+  }
+  for (let p = 0; p < share.length; p++) {
+    const sb = S0[p] + (S1[p] - S0[p]) * a;
+    const sr = T0[p] + (T1[p] - T0[p]) * a;
+    share[p] = sb + (sr - sb) * r;
+  }
+  pos.needsUpdate = true;
+  chimeraCloud.geometry.attributes.aShare.needsUpdate = true;
+  chimeraCloud.material.uniforms.uFloorY.value = floorGroup.position.y;
+
+  // Skeleton: joints, presence and parent share interpolated between the two stages
+  const s0 = c.stages[i], s1 = c.stages[i + 1];
+  const J0 = c._joints[i], J1 = c._joints[i + 1];
+  const joint = (k, axis) => J0[3 * k + axis] + (J1[3 * k + axis] - J0[3 * k + axis]) * a;
+  const presence = (k) => s0.presence[k] + (s1.presence[k] - s0.presence[k]) * a;
+  const jshare = (k) => s0.joint_share_b[k] + (s1.joint_share_b[k] - s0.joint_share_b[k]) * a;
+  const bp = chimeraBones.geometry.attributes.position.array;
+  const bc = chimeraBones.geometry.attributes.color.array;
+  let v = 0;
+  s0.joint_parents.forEach((p, k) => {
+    if (p < 0) return;
+    const pr = Math.min(presence(k), presence(p));
+    for (const [q, end] of [[p, 0], [k, 1]]) {
+      // An absent bone shrinks into its parent joint
+      const t = end === 0 ? 0 : Math.min(1, pr * 4);
+      for (let ax = 0; ax < 3; ax++) bp[3 * v + ax] = joint(p, ax) + (joint(q, ax) - joint(p, ax)) * t;
+      _c.copy(PARENT_A).lerp(PARENT_B, jshare(q)).multiplyScalar(0.35 + 0.65 * Math.min(1, pr * 2));
+      bc[3 * v] = _c.r; bc[3 * v + 1] = _c.g; bc[3 * v + 2] = _c.b;
+      v++;
+    }
+  });
+  chimeraBones.geometry.attributes.position.needsUpdate = true;
+  chimeraBones.geometry.attributes.color.needsUpdate = true;
+  for (let k = 0; k < s0.joint_parents.length; k++) {
+    const sc = Math.min(1, presence(k) * 3);
+    _m.makeScale(sc, sc, sc).setPosition(joint(k, 0), joint(k, 1), joint(k, 2));
+    chimeraJoints.setMatrixAt(k, _m);
+    chimeraJoints.setColorAt(k, _c.copy(PARENT_A).lerp(PARENT_B, jshare(k)));
+  }
+  chimeraJoints.instanceMatrix.needsUpdate = true;
+  if (chimeraJoints.instanceColor) chimeraJoints.instanceColor.needsUpdate = true;
+
+  const perceived = s0.perceived_b + (s1.perceived_b - s0.perceived_b) * a;
+  $("perceived").textContent = regen > 0.5
+    ? `resembles ${english(c.parents[1])} at ${Math.round(perceived * 100)}%`
+    : "direct blend";
 }
 
 function onWindowResize() {
@@ -596,6 +981,25 @@ function animate(now = performance.now()) {
     if (next >= 1.0) setPlaying(false);
   } else if (morph) {
     updatePointCloud(flowT);
+  }
+
+  if (mode === "chimera" && currentChimera) {
+    let dirty = !!chimeraMorph;
+    if (regen !== regenTarget) {
+      const step = dt * REGEN_SPEED;
+      regen = Math.abs(regenTarget - regen) <= step ? regenTarget : regen + Math.sign(regenTarget - regen) * step;
+      dirty = true;
+    }
+    if (sweeping) {
+      let next = weightB + sweepDir * dt * SWEEP_SPEED;
+      if (next >= 1 || next <= 0) {
+        next = Math.min(1, Math.max(0, next));
+        sweepDir = -sweepDir;
+      }
+      setWeight(next);
+    } else if (dirty) {
+      updateChimera();
+    }
   }
 
   controls.update();

@@ -13,7 +13,7 @@ Générer une créature 3D (nuage de points) **à partir de son seul squelette**
 
 *Nuages de 2048 points générés en 10 pas d'Euler à partir du squelette seul (en rouge). La dernière colonne est une chimère : corps de lion, cou et tête d'équidé.*
 
-**[Essayer la démo](https://huggingface.co/spaces/MissawB/creature-flow-viewer)** · **[Méthode et résultats détaillés](docs/resultats.md)**
+**[Essayer la démo](https://huggingface.co/spaces/MissawB/creature-flow-viewer)** (chapitre I : du bruit au corps ; [chapitre II : chimères](https://huggingface.co/spaces/MissawB/creature-flow-viewer#chimeras)) · **[Méthode et résultats détaillés](docs/resultats.md)**
 
 ---
 
@@ -101,6 +101,12 @@ python -m http.server 8000 --directory viewer      # puis http://localhost:8000
 ```
 
 Dans la visionneuse, le curseur $t \in [0, 1]$ montre la créature émerger du bruit.
+
+Le chapitre II de la visionneuse montre les chimères de l'étape 2 : six couples de créatures d'Articulation-XL2.0, avec un curseur de poids d'un parent à l'autre et le choix entre la fusion directe des champs et sa régénération SDEdit (t0 = 0,3). Les points et les os sont colorés selon le parent dont ils viennent. Export (GPU, environ 10 min par couple, mis en cache dans `build/viewer_chimeras/`) :
+
+```bash
+python scripts/export_viewer_chimeras.py           # écrit viewer/data/chimeras.json
+```
 
 ### Toutes espèces (étape 2)
 ```bash
