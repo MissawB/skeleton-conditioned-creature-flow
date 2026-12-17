@@ -41,8 +41,10 @@ def test_missing_surface_counts_as_a_miss():
     assert out["top1"] == 0.75 and out["top1_same_group"] == 0.75
 
 
-def test_creature_clouds_decode_samples_of_the_flow():
+def test_creature_clouds_decode_samples_of_the_flow(monkeypatch):
     import torch
+    import scripts.eval_code_flow as ecf
+    monkeypatch.setattr(ecf, "_device", "cpu")                    # CPU models, even with a GPU on the machine
     from models.bone_code_flow import BoneCodeDenoiser, BoneCodeFlow
     from models.bone_fields import BoneFieldAE
     from models.shape_encoder import ShapeEncoder

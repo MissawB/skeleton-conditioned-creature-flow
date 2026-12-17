@@ -157,8 +157,10 @@ def test_train_head_flow_starts_from_code_flow(tmp_path, monkeypatch):
     assert "denoiser.local_in.weight" in state and "null_local" in state and any(k.startswith("local_encoder.") for k in state)
 
 
-def test_hybrid_codes_replace_only_the_head_joints():
+def test_hybrid_codes_replace_only_the_head_joints(monkeypatch):
+    import scripts.eval_head_flow as ehf
     from scripts.eval_head_flow import hybrid_codes
+    monkeypatch.setattr(ehf, "_device", "cpu")                    # CPU tensors, even with a GPU on the machine
     target = {"codes": np.zeros((5, C)), "positions": np.zeros((5, A, 3)), "latents": np.zeros((5, A, D))}
     index, head = np.array([2, 3, 4]), np.array([False, True, True])
     generated = (torch.ones(1, 3, C), (torch.ones(1, 3, A, 3) * 2, torch.ones(1, 3, A, D) * 3))
@@ -279,9 +281,13 @@ def test_head_reference_draws_train_creatures_with_a_head(tmp_path, monkeypatch)
     assert ref["uuids"].shape == ref["indices"].shape == ref["groups"].shape == (1,)
 
 
-def test_head_code_noise_touches_only_the_head_joints_and_matches_the_error_size():
+def test_head_code_noise_touches_only_the_head_joints_and_matches_the_error_size(monkeypatch):
     import types
+    import scripts.eval_head_flow as ehf
+    import scripts.head_code_noise as hcn
     from scripts.head_code_noise import noisy_codes, normalised_error, swapped_codes
+    monkeypatch.setattr(ehf, "_device", "cpu")                    # CPU tensors, even with a GPU on the machine
+    monkeypatch.setattr(hcn, "_device", "cpu")
     rng = np.random.default_rng(0)
     target = {"codes": rng.standard_normal((5, 4)).astype(np.float32), "positions": rng.standard_normal((5, 2, 3)).astype(np.float32),
               "latents": rng.standard_normal((5, 2, 6)).astype(np.float32)}
