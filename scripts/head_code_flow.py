@@ -11,6 +11,7 @@ Usage: python scripts/head_code_flow.py --clouds build/local_t15_full/val.npz --
 import argparse
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -23,6 +24,12 @@ SCORE_POINTS = 4096      # head points kept for the distances, as in scripts/hea
 PIECE_POINTS = 1024      # head points the lumps are counted on (scripts/head_plates.py)
 RECOGNITION_POINTS = 1024
 HAZE, LOST = 0.02, 0.03  # a generated point beyond HAZE of the real head is haze; a real point beyond LOST is lost
+
+
+def source_keys(keys, source: str) -> list:
+    """Keys of the clouds of a source, numbered exactly source_N: "retrouvé" must not count the keys of "retrouvé_auto"."""
+    pattern = re.compile(rf"{re.escape(source)}_\d+")
+    return [k for k in keys if pattern.fullmatch(k)]
 
 
 def _subsample(points: np.ndarray, n: int, seed: int = 0) -> np.ndarray:
@@ -114,7 +121,7 @@ def main():
     assert uuids == [str(u) for u in reference["uuids"]], "saved clouds and reference list different creatures"
     # a source counts only when every creature has its cloud (eval_code_flow numbers each source's clouds on its own)
     # appendage_v1 counts only when the reference holds its clouds (the kaggle058 sets, not scripts/head_reference.py)
-    sources = tuple(s for s in args.sources.split(",") if (s == "appendage_v1" and "gen" in reference.files) or sum(k.startswith(f"{s}_") for k in saved.keys()) == len(uuids))
+    sources = tuple(s for s in args.sources.split(",") if (s == "appendage_v1" and "gen" in reference.files) or len(source_keys(saved.keys(), s)) == len(uuids))
     ds = AXLDataset(args.cache_dir, args.split, augment=False, appendages=True)
     index = {str(u): k for k, u in enumerate(ds.uuids)}
 
