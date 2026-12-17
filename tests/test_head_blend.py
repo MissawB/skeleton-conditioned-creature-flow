@@ -217,3 +217,75 @@ def test_weighted_counts_give_the_child_one_head_worth_of_anchors():
                                         DOG_PARENTS, HEAD, [np.arange(14), np.arange(14)], counts="weighted")
     held = (position[0].abs() < FAR_ANCHOR / 2).all(-1)
     assert int(held.sum()) == round(0.5 * ma + 0.5 * mb)
+
+
+def _toy_field(model, skel, seed):
+    """(logit function, None, codes, batch) of a skeleton whose surface is a few points along each bone."""
+    g = np.random.default_rng(seed)
+    joints = torch.tensor(skel.joints, dtype=torch.float32)
+    parents = torch.tensor(skel.parents)
+    kids = [k for k in range(len(joints)) if parents[k] >= 0]
+    t = torch.from_numpy(g.uniform(0, 1, size=(len(kids), 12, 1))).float()
+    pts = joints[parents[kids]][:, None] * (1 - t) + joints[kids][:, None] * t + torch.from_numpy(g.normal(0, 0.03, (len(kids), 12, 3))).float()
+    owners = torch.tensor(kids).repeat_interleave(12)
+    a = [pts.reshape(1, -1, 3), owners[None], joints[None], parents[None], torch.ones(1, len(joints), dtype=torch.bool)]
+    with torch.no_grad():
+        codes = model.encode(*a)
+    return (lambda q, c=codes, a=a: model.decode(c, a[2], a[3], a[4], q[None])[0]), None, codes, a
+
+
+def test_intermediate_chimera_mixes_the_head_and_keeps_the_body_blend():
+    from data.axl.chimera_n import fuse_n, union_skeleton
+    from pipeline.face_pass import chimera_field
+    from pipeline.field_blend import _nearest_bone, blended_logit
+    from pipeline.head_blend import intermediate_chimera_field
+    from pipeline.head_measure import head_zone
+    from tests.test_chimera import dog
+    from tests.test_chimera_n import _dog_with
+    model = _model()
+    ears = _dog_with([3, 3], np.array([[0.75, 0.65, 0.08], [0.75, 0.65, -0.08]]))
+    skels = [dog(), ears]
+    u = union_skeleton(skels)
+    fields = [_toy_field(model, s, k) for k, s in enumerate(skels)]
+    fns = [f[0] for f in fields]
+    child = fuse_n(skels, (0.5, 0.5), seed=0, union=u)
+    q = torch.from_numpy(np.random.default_rng(0).uniform(-1, 1, size=(600, 3))).float()
+    with torch.no_grad():
+        fn, kid = intermediate_chimera_field(model, fields, child, u, skels)
+        got, plain = fn(q), blended_logit(fns, q, child, u)
+    assert kid is child and got.shape == plain.shape and torch.isfinite(got).all()
+    bone, _ = _nearest_bone(q, torch.from_numpy(child.joints).float(), torch.from_numpy(child.parents).long())
+    in_head = torch.as_tensor(head_zone(u, skels))[bone]
+    assert in_head.any() and (~in_head).any()
+    assert torch.allclose(got[~in_head], plain[~in_head])                 # the body is the direct blend
+    assert not torch.allclose(got[in_head], plain[in_head])               # the head is decoded from the mixed anchors
+    trio = [dog(), ears, dog()]
+    u3 = union_skeleton(trio)
+    child3 = fuse_n(trio, (0.4, 0.3, 0.3), seed=0, union=u3)
+    fields3 = fields + [fields[0]]
+    with torch.no_grad():
+        fn3, kid3 = intermediate_chimera_field(model, fields3, child3, u3, trio)
+        ref, kid_ref = chimera_field([f[0] for f in fields3], child3, u3, trio)
+        assert np.array_equal(kid3.parents, kid_ref.parents) and torch.allclose(fn3(q), ref(q))   # three parents: §35 head
+
+
+def test_head_read_back_changes_only_the_head():
+    from data.axl.chimera_n import fuse_n, union_skeleton
+    from pipeline.field_blend import _nearest_bone, reprojected_logit
+    from pipeline.head_blend import head_read_back
+    from pipeline.head_measure import head_zone
+    from tests.test_chimera import dog
+    model = _model()
+    skels = [dog(), dog()]
+    u = union_skeleton(skels)
+    child = fuse_n(skels, (0.5, 0.5), seed=0, union=u)
+    head = head_zone(u, skels)
+    fn = lambda q: q[:, 0] - 0.1
+    j, p = torch.from_numpy(child.joints).float(), torch.from_numpy(child.parents).long()
+    cloud = torch.from_numpy(np.random.default_rng(1).uniform(-1, 1, size=(400, 3))).float()
+    q = torch.from_numpy(np.random.default_rng(0).uniform(-1, 1, size=(600, 3))).float()
+    with torch.no_grad():
+        got, whole = head_read_back(model, cloud, child, head, fn)(q), reprojected_logit(model, cloud, j, p)(q)
+    in_head = torch.as_tensor(head)[_nearest_bone(q, j, p)[0]]
+    assert in_head.any() and (~in_head).any()
+    assert torch.allclose(got[~in_head], fn(q)[~in_head]) and torch.allclose(got[in_head], whole[in_head])

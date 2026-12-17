@@ -1,7 +1,8 @@
 """
 Chimera plate of the direct blend of parent fields (pipeline/field_blend.py), no generator: the reference the code
 generator is judged against. Parents keep their refined codes. The head is the dominant parent's alone
-(pipeline.face_pass.chimera_field, report on sharp heads §35); --plain-blend blends it as the rest. Runs on Kaggle (scripts/kaggle_job.py run).
+(pipeline.face_pass.chimera_field, report on sharp heads §35); --plain-blend blends it as the rest; --intermediate-head
+puts a head between the two parents' (pipeline.head_blend.intermediate_chimera_field, the head read back by the encoder, §44-45). Runs on Kaggle (scripts/kaggle_job.py run).
 """
 import argparse
 import json
@@ -90,8 +91,13 @@ def main():
     parser.add_argument("--body-checkpoint", default="checkpoints/kaggle_s2/checkpoints/model_epoch_058.pt")
     parser.add_argument("--plain-blend", action="store_true", help="direct blend of the heads too, as before §35 of the report on "
                         "sharp heads: by default the head is the dominant parent's alone (pipeline.face_pass.chimera_field)")
+    parser.add_argument("--intermediate-head", action="store_true", help="head between the two parents' (report on sharp "
+                        "heads §44): decoded from their mixed head anchors, the head then read back by the fields encoder; trios "
+                        "keep the dominant parent's head")
     parser.add_argument("--out", required=True, help="prefix of the .png and .json outputs")
     args = parser.parse_args()
+    if args.plain_blend and args.intermediate_head:
+        parser.error("--plain-blend and --intermediate-head are exclusive")
     with open(args.config, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     d = cfg["data"]
@@ -99,6 +105,8 @@ def main():
     from data.axl.fields_dataset import FieldDataset, collate_fields
     from models.bone_fields import refine_codes
     from pipeline.face_pass import chimera_field
+    from pipeline.head_blend import head_read_back, intermediate_chimera_field
+    from pipeline.head_measure import head_segment, head_zone
     from pipeline.field_blend import reprojected_logit
     from scripts.chimera_n_plates import perceived_shares
     from scripts.chimera_plates import COUPLES, skeleton_of
@@ -129,7 +137,7 @@ def main():
     regenerated = {t0: [] for t0 in starts}
 
     def field_of(uuid):
-        """(logit function of the parent, its surface cloud)."""
+        """(logit function of the parent, its surface cloud, its codes, its batch (surface, owners, joints, parents, mask))."""
         if uuid not in fields:
             items, n = position[uuid]
             np.random.seed(n)
@@ -143,7 +151,7 @@ def main():
             fn = lambda q, c=codes, a=a: model.decode(c, a[2], a[3], a[4], q.to(_device)[None])[0]
             with torch.no_grad():
                 cloud = field_surface(fn, a[2][0].cpu(), a[3][0].cpu(), args.resolution, rng=np.random.default_rng(n), chunk=chunk)
-            fields[uuid] = (fn, cloud)
+            fields[uuid] = (fn, cloud, codes, a)
         return fields[uuid]
 
     rows, measures, reread = [], [], []
@@ -156,11 +164,18 @@ def main():
         regen_rows = {t0: [("", None) for _ in uuids] for t0 in starts}
         for w in weights:
             child = fuse_n(skeletons, w, seed=0, union=union)
-            blend, child = chimera_field([f[0] for f in parent_fields], child, union, skeletons, sharp_head=not args.plain_blend)
+            mixed_head = args.intermediate_head and len(uuids) == 2 and head_segment(union, head_zone(union, skeletons)) is not None
+            if mixed_head:
+                blend, child = intermediate_chimera_field(model, parent_fields, child, union, skeletons)
+            else:
+                blend, child = chimera_field([f[0] for f in parent_fields], child, union, skeletons, sharp_head=not args.plain_blend)
             fn = lambda q, blend=blend: blend(q.to(_device))
+            joints, parents = torch.from_numpy(child.joints.astype(np.float32)), torch.from_numpy(child.parents.astype(np.int64))
             with torch.no_grad():
-                cloud = field_surface(fn, torch.from_numpy(child.joints.astype(np.float32)), torch.from_numpy(child.parents.astype(np.int64)),
-                                      args.resolution, rng=np.random.default_rng(0), chunk=chunk)
+                cloud = field_surface(fn, joints, parents, args.resolution, rng=np.random.default_rng(0), chunk=chunk)
+                if mixed_head and cloud is not None:          # reading it back closes the mixed head's tears (§44)
+                    back = head_read_back(model, torch.from_numpy(cloud).to(_device), child, head_zone(union, skeletons), fn)
+                    cloud = field_surface(back, joints, parents, args.resolution, rng=np.random.default_rng(0), chunk=chunk)
             row.append((" / ".join(f"{round(100 * x)}" for x in w), cloud))
             if cloud is not None and all(f[1] is not None for f in parent_fields):
                 shares = perceived_shares(torch.from_numpy(cloud).to(_device), [torch.from_numpy(f[1]).to(_device) for f in parent_fields])

@@ -1798,3 +1798,19 @@ Le rapport des Chamfer est la plus grande des deux distances aux parents divisé
 - **Le défaut qui reste est l'effet ballon de novembre.** Les parties minces d'un parent (cornes, pointes, antennes) gonflent en bosses. C'est la faiblesse E (§39.6) : le décodeur des champs ne sait pas garder une partie mince quand le latent sort des têtes vues à l'entraînement. cf18d3a5 × 054774fa reste un amas de lobes, comme aux §40 et §43.
 
 **Conclusion :** les ancres relues par l'encodeur donnent, sans entraînement, des têtes intermédiaires d'un seul tenant, au cou propre, pour 10 couples sur 14 à 50/50. Elles peuvent devenir une option des chimères, le détachement restant le défaut pour qui veut la tête d'un parent. Un raffinement entraîné sur Kaggle ne réglerait pas l'effet ballon, qui vient du décodeur : il faudrait d'abord le nouvel entraînement des champs pour les parties minces (faiblesse E).
+
+## 45. Les têtes intermédiaires deviennent une option des chimères (2026-12-17, GPU du PC)
+
+**L'option :** `scripts/field_blend_plates.py --intermediate-head`. Le code des ancres est passé de `scripts/head_plates.py` à `pipeline/head_blend.py` :
+- `intermediate_chimera_field` donne le champ de la chimère : la tête est décodée des ancres mélangées des deux parents (§44), le reste est la fusion directe.
+- Pour un trio, ou quand la tête est la racine du squelette, elle garde la tête du parent dominant du §35, qui reste le défaut sans l'option.
+- `head_read_back` relit la surface obtenue par l'encodeur des champs, **sur les os de la tête seulement**.
+
+**Pourquoi la tête seulement :** un premier essai sur les 9 recettes de la planche (résolution 128, sans raffinement des codes) relisait tout le corps, comme au §44. À 100/0, cette relecture coupait le corps du renard d3ea521c en deux au milieu du dos, alors que le mélange seul le laissait entier. L'encodeur ne voit qu'un nuage, et sur le squelette de l'enfant il peut ouvrir une déchirure n'importe où. Le §44 ne mesurait que la tête et ne pouvait pas le voir. Relire la tête seule laisse le renard d'un morceau à 100/0 et à 80/20.
+
+**La relecture de la tête seule répare autant :** remesure des 5 couples où la relecture complète avait réparé une tête au §44, à 50/50 et 20/80 (`build/local_anchors/headonly.json`).
+- Les 5 têtes réparées le restent, et 6e6920f4 × 7e39271d à 50/50 passe de 2 morceaux à 1.
+- Une tête se casse en plus : e969eddb × 8d965d3b à 20/80 passe de 1 à 2 morceaux.
+- Les parts bougent de 0,03 au plus, les Chamfer de 0,01 au plus. Le cou reste d'un morceau partout, sauf là où la fusion directe le casse déjà.
+
+`head_plates.py --anchor-reencode` utilise maintenant la même relecture. Sur la planche des chimères avec l'option, les 42 enfants sont non vides et la corrélation entre poids et part perçue est de 0,95. Tests : 529 passent, 2 sont sautés, plus deux nouveaux tests (le corps reste la fusion directe, seule la tête est relue).

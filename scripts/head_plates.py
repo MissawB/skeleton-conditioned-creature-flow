@@ -169,78 +169,7 @@ def neck_pieces(cloud: np.ndarray, child, head: np.ndarray) -> int:
 
 
 from pipeline.face_pass import dominant_parent    # noqa: E402  (kept importable from here)
-
-
-def anchor_set(field, skel, union, i: int, head: np.ndarray) -> dict:
-    """The anchors of parent i's head (pipeline.head_blend.head_anchor_set), with the child joint holding each of its
-    joints; the field's rig must be the parent's skeleton, joint for joint."""
-    from data.axl.chimera import MEMBER
-    from pipeline.head_blend import head_anchor_set
-    from pipeline.head_measure import parent_head_joints
-    _, _, codes, a = field
-    joints = a[2][0].cpu().numpy()
-    assert len(joints) == len(skel.joints) and np.allclose(joints, skel.joints, atol=1e-4), "field rig differs from the skeleton"
-    found = head_anchor_set(codes, a[2], a[3], a[4], parent_head_joints(union, i, head, skel.parents))
-    holder = np.full(len(skel.joints), -1)
-    for k in np.flatnonzero((union.origin[i] >= 0) & (union.role[i] == MEMBER)):
-        holder[union.origin[i][k]] = k
-    found["holder"] = holder
-    return found
-
-
-def anchor_logit(model, sets: list, child, union, head: np.ndarray, segment: tuple, blend_fn, parent_fields: list,
-                 parent_heads: list, variant: dict = None):
-    """
-    Logit function of the child: queries whose nearest bone is a head bone read the soft maximum (the decoder's own
-    rule over neighbour joints) of the head decoded from the matched anchors (pipeline.head_blend.child_head_codes) and
-    the direct blend of the parents' fields without their head joints (a neck shapes the head too); the other queries
-    read the direct blend blend_fn.
-    """
-    from pipeline.field_blend import _nearest_bone, blended_logit
-    from pipeline.head_blend import child_head_codes
-    attach, tip = segment
-    top = int(np.flatnonzero(head)[0])
-    w = np.asarray(child.weights[child.part[top]], np.float64)
-    w = w / w.sum()
-    from data.axl.chimera import MEMBER
-    member = ((union.role == MEMBER) & (w[:, None] > 0)).any(0)          # carriers only stand where a member hangs
-    present = (child.presence > 0) & member
-    mask = head & present
-    codes, head_frames = child_head_codes(sets, w, [(union.pos[i][attach], union.pos[i][tip]) for i in range(len(sets))],
-                             (child.joints[attach], child.joints[tip]), child.joints, child.parents, mask,
-                             [s["holder"] for s in sets], empty_code=model.empty_code, frame_mask=present, with_frames=True,
-                                          **(variant or {}))
-    joints = torch.as_tensor(child.joints, dtype=torch.float32, device=_device)
-    parents = torch.as_tensor(child.parents, dtype=torch.long, device=_device)
-    head_mask = torch.as_tensor(mask, device=_device)
-    frames = torch.as_tensor(present, device=_device)
-    in_head = torch.as_tensor(head, device=_device)
-    headless = []
-    t = model.temperature
-
-    def soft_max_over(near, logit, keep):
-        """t logsumexp(logit / t) over the neighbours keep (near (B,Q,k) -> bool), MASKED-like where none is kept."""
-        logit = torch.where(keep(near), logit, torch.full_like(logit, -1e4))
-        return t * torch.logsumexp(logit / t, dim=-1)
-
-    for (_, _, c, a), ph in zip(parent_fields, parent_heads):
-        out_head = ~torch.as_tensor(ph, device=_device)
-        headless.append(lambda q, c=c, a=a, out_head=out_head: soft_max_over(
-            *model.neighbour_logits(c, a[2], a[3], a[4], q.to(_device)[None]), lambda n: out_head[n])[0])
-
-    def fn(q):
-        q = q.to(_device)
-        out = blend_fn(q)
-        bone, _ = _nearest_bone(q, joints, parents)
-        on = in_head[bone]
-        if on.any():
-            near, logit = model.neighbour_logits(codes, joints[None], parents[None], frames[None], q[on][None],
-                                                 frames=head_frames)
-            inner = soft_max_over(near, logit, lambda n: head_mask[n])[0].to(out.dtype)
-            outer = blended_logit(headless, q[on], child, union).to(out.dtype)
-            out[on] = t * torch.logaddexp(inner / t, outer / t)
-        return out
-    return fn
+from pipeline.head_blend import anchor_logit, anchor_set    # noqa: E402,F401  (moved to the pipeline, report §44)
 
 
 def regenerated_head(fm, body_ds, indices: list, child, weights, start: np.ndarray, head: np.ndarray, t0: float,
@@ -316,7 +245,7 @@ def main():
                         "points in the child's head zone, after the move) or parent (its own head zone, before the move)")
     parser.add_argument("--anchor-variants", default="base", help="comma separated names of VARIANTS measured with --anchors")
     parser.add_argument("--anchor-reencode", action="store_true", help="with --anchors, also measures each anchor child "
-                        "read back by the fields encoder on the child's rig (pipeline.field_blend.reprojected_logit): the "
+                        "whose head is read back by the fields encoder on the child's rig (pipeline.head_blend.head_read_back): the "
                         "encoder only knows real surfaces, which may bring mixed anchor latents back to ones the decoder knows")
     parser.add_argument("--weights", default=None, help="weights of the first parent, comma separated (default: the plates')")
     parser.add_argument("--out", required=True, help="prefix of the .png and .json outputs")
@@ -463,14 +392,14 @@ def main():
                 measures.append(dict(base, weights=list(w), method=f"anchors {v}", **(found or {"missing": True})))
                 print(uuids[0][:8], label, "anchors", v, found, flush=True)
                 if args.anchor_reencode:
-                    from pipeline.field_blend import reprojected_logit
+                    from pipeline.head_blend import head_read_back
                     read = None
                     if mixed is not None:
                         cj = torch.from_numpy(child.joints.astype(np.float32))
                         cp = torch.from_numpy(child.parents.astype(np.int64))
                         with torch.no_grad():
-                            back = reprojected_logit(model, torch.from_numpy(np.asarray(mixed, np.float32)).to(_device),
-                                                     cj.to(_device), cp.to(_device))
+                            back = head_read_back(model, torch.from_numpy(np.asarray(mixed, np.float32)).to(_device),
+                                                  child, head, head_fn)
                             read = field_surface(back, cj, cp, args.resolution, num_points=args.points,
                                                  rng=np.random.default_rng(0), chunk=chunk)
                     found, pts = head_row(read, child, union, head, segment, parent_heads, None)
