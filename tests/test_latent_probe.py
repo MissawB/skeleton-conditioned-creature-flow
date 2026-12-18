@@ -71,3 +71,23 @@ def test_probe_on_targets_with_a_missing_anchor():
     assert set(out) == {"all", "head"}
     assert out["head"]["joints"] == 14
     assert out["all"]["order_gap"]["swapped"] > 0.5
+
+
+def test_surface_gap_smooth_and_rough_latents():
+    """latents that follow the surface: neighbours much nearer than random; latents drawn at random: no nearer."""
+    from scripts.latent_probe import chamfer, surface_gap
+    rng = np.random.default_rng(3)
+    n, a = 120, 4
+    shift = rng.normal(size=(n, 3))                              # each joint's surface: a unit blob moved by shift
+    blob = rng.normal(size=(32, 3)) * 0.2
+    clouds = [blob + s for s in shift]
+    positions = shift[:, None] + rng.normal(size=(1, a, 3)) * 0.1
+    smooth = np.repeat(shift[:, None], a, axis=1) @ rng.normal(size=(3, 6))
+    rough = rng.normal(size=(n, a, 6))
+    assert chamfer(clouds[0], clouds[0]) == 0.0
+    s = surface_gap(clouds, positions, smooth, np.arange(30), rng, k=3, candidates=15)
+    r = surface_gap(clouds, positions, rough, np.arange(30), rng, k=3, candidates=15)
+    assert s["ratio_chamfer"] < 0.5 and r["ratio_chamfer"] < 0.5
+    assert s["ratio_latents_matched"] < 0.5
+    assert r["ratio_latents_matched"] > 0.8
+    assert s["spearman_chamfer_latents"] > 0.5

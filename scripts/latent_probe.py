@@ -17,7 +17,13 @@ no generator and no decoding, so on CPU:
   optimal-transport coupling of the anchors within each joint would.
 Each measure is given for all joints and for the head joints alone (data.axl.code_dataset.head_joint_mask).
 
-Usage: python scripts/latent_probe.py --out build/local_latent_probe/t15_train
+--surface (§46, second test): neighbours chosen on each joint's own surface points (the points it owns, in its frame,
+as the auto-encoder reads them: data.axl.head_code_dataset.local_clouds), by Chamfer distance, instead of on its 8 anchor
+positions. For each sampled joint, its k nearest joints by surface and k joints drawn at random: their Chamfer, and their
+anchor latents' distance in rank order and after matching. If the latents of surface neighbours are hardly nearer than
+those of random joints, the latent space is not smooth in the shape it encodes.
+
+Usage: python scripts/latent_probe.py --out build/local_latent_probe/t15_train [--surface]
 """
 import argparse
 import json
@@ -103,6 +109,55 @@ def aligned_to_template(positions: np.ndarray, latents: np.ndarray, rounds: int 
     return pos, lat
 
 
+def chamfer(a: np.ndarray, b: np.ndarray) -> float:
+    """symmetric mean nearest-point distance between point sets a (n,3) and b (m,3)."""
+    d = np.sqrt(((a[:, None] - b[None]) ** 2).sum(-1))
+    return float(0.5 * (d.min(1).mean() + d.min(0).mean()))
+
+
+def surface_key(points: np.ndarray) -> np.ndarray:
+    """an order-free summary of a point set (n,3) to preselect neighbours: mean, std per axis, radial quantiles."""
+    c = points.mean(0)
+    r = np.linalg.norm(points - c, axis=1)
+    return np.concatenate([c, points.std(0), np.quantile(r, [0.1, 0.3, 0.5, 0.7, 0.9])])
+
+
+def surface_gap(clouds: list, positions: np.ndarray, latents: np.ndarray, picks: np.ndarray, rng: np.random.Generator,
+                k: int = 5, candidates: int = 40) -> dict:
+    """
+    clouds: N point sets (n_i,3) in their joint's frame; positions (N,A,3), latents (N,A,D) normalised. For each row of
+    picks, its k nearest rows by Chamfer of clouds among the candidates nearest by surface_key, and k random rows. Means
+    of the Chamfer and of the latent distance (rank order and matched anchors) for both, their ratios, and the Spearman
+    correlation of Chamfer and matched latent distance over all those pairs.
+    """
+    keys = np.stack([surface_key(c) for c in clouds])
+    keys = (keys - keys.mean(0)) / np.maximum(keys.std(0), 1e-9)
+    rms = lambda a, b: float(np.sqrt(((a - b) ** 2).sum(-1).mean()))
+    rows = {"near": [], "random": []}
+    for i in picks:
+        d = ((keys - keys[i]) ** 2).sum(1)
+        d[i] = np.inf
+        cand = np.argsort(d)[:candidates]
+        cham = np.array([chamfer(clouds[i], clouds[j]) for j in cand])
+        others = rng.choice(np.delete(np.arange(len(clouds)), i), k, replace=False)
+        for kind, js in (("near", cand[np.argsort(cham)[:k]]), ("random", others)):
+            for j in js:
+                perm = match_anchors(positions[i], positions[j])
+                rows[kind].append((chamfer(clouds[i], clouds[j]), rms(latents[i], latents[j]),
+                                   rms(latents[i], latents[j][perm]), rms(positions[i], positions[j][perm])))
+    out = {}
+    for kind, v in rows.items():
+        v = np.array(v)
+        out[kind] = {"chamfer": float(v[:, 0].mean()), "latents_rank": float(v[:, 1].mean()),
+                     "latents_matched": float(v[:, 2].mean()), "positions_matched": float(v[:, 3].mean()), "pairs": len(v)}
+    for key in ("chamfer", "latents_rank", "latents_matched", "positions_matched"):
+        out[f"ratio_{key}"] = out["near"][key] / max(out["random"][key], 1e-12)
+    both = np.array(rows["near"] + rows["random"])
+    rank = lambda x: np.argsort(np.argsort(x))
+    out["spearman_chamfer_latents"] = float(np.corrcoef(rank(both[:, 0]), rank(both[:, 2]))[0, 1])
+    return out
+
+
 def joint_rows(targets: dict, uuids: list, heads: dict) -> dict:
     """{part: (N, ...) rows of all joints with all their anchors present}, and "head" (N,) bool, over uuids."""
     rows = {p: [] for p in PARTS}
@@ -148,6 +203,8 @@ def main():
     parser.add_argument("--split", default="train")
     parser.add_argument("--limit", type=int, default=0, help="first creatures only (a dry run)")
     parser.add_argument("--picks", type=int, default=500, help="joints whose nearest neighbours are matched")
+    parser.add_argument("--surface", action="store_true", help="neighbours by each joint's own surface points (surface_gap)")
+    parser.add_argument("--max-joints", type=int, default=30000, help="--surface: joints kept besides the head joints")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     from data.axl.code_dataset import head_joint_mask
@@ -165,6 +222,8 @@ def main():
         mask = head_joint_mask(ds, index_of[u])
         if len(mask) == len(targets[u]["codes"]):
             heads[u] = mask
+    if args.surface:
+        return surface_main(args, targets, stats, ds, index_of, uuids, heads)
     rows = joint_rows(targets, uuids, heads)
     print(f"{len(uuids)} creatures, {len(rows['head'])} joints with all anchors, {int(rows['head'].sum())} head joints",
           flush=True)
@@ -173,6 +232,49 @@ def main():
     with open(f"{args.out}.json", "w", encoding="utf-8") as f:
         json.dump(result, f, indent=1)
     print(json.dumps(result, indent=1))
+
+
+def surface_main(args, targets, stats, ds, index_of, uuids, heads):
+    """--surface: every head joint and up to --max-joints others, with their own points, then surface_gap on each set."""
+    from data.axl.head_code_dataset import local_clouds
+    rng = np.random.default_rng(0)
+    total = sum(int((np.abs(np.asarray(targets[u]["positions"], np.float32)).max(axis=(1, 2)) < MISSING).sum()) for u in uuids)
+    keep_other = min(1.0, args.max_joints / max(total, 1))
+    clouds, pos, lat, head = [], [], [], []
+    for n, u in enumerate(uuids):
+        t, i = targets[u], index_of[u]
+        raw = ds.deformed(i, np.random.default_rng(n), augment=False)
+        if len(raw["joints"]) != len(t["codes"]):
+            continue
+        ok = np.abs(np.asarray(t["positions"], np.float32)).max(axis=(1, 2)) < MISSING
+        h = heads.get(u, np.zeros(len(ok), bool))
+        index = np.flatnonzero(ok & (h | (rng.random(len(ok)) < keep_other)))
+        if not len(index):
+            continue
+        local, count = local_clouds(raw["points"], ds.owners(i), raw["joints"], raw["parents"], index, rng)
+        for m, j in enumerate(index):
+            if count[m] >= 16:
+                clouds.append(local[m, :count[m]])
+                pos.append(t["positions"][j])
+                lat.append(t["latents"][j])
+                head.append(bool(h[j]))
+        if (n + 1) % 500 == 0:
+            print(f"{n + 1}/{len(uuids)} creatures, {len(clouds)} joints", flush=True)
+    pos = standardise(np.stack(pos), stats["positions_mean"], stats["positions_std"])
+    lat = standardise(np.stack(lat), stats["latents_mean"], stats["latents_std"])
+    head = np.array(head)
+    result = {"creatures": len(uuids), "targets_dir": args.targets_dir, "split": args.split, "mode": "surface"}
+    for name, mask in (("all", np.ones(len(head), bool)), ("head", head)):
+        idx = np.flatnonzero(mask)
+        if len(idx) < 10:
+            continue
+        sub = [clouds[j] for j in idx]
+        picks = rng.choice(len(idx), min(args.picks, len(idx)), replace=False)
+        result[name] = {"joints": int(len(idx))} | surface_gap(sub, pos[idx], lat[idx], picks, rng)
+        print(name, json.dumps(result[name]), flush=True)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(f"{args.out}.json", "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=1)
 
 
 if __name__ == "__main__":
